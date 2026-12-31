@@ -77,13 +77,13 @@ class CoreTest {
         assertFalse(isAllowed(post("hat", rating = "e"), setOf("g"), emptySet(), emptyList()))
         assertFalse(isAllowed(post("hat", artist = "bob"), all, setOf("bob"), emptyList()))
     }
-    @Test fun bookmarksCountTwice() {
+    @Test fun bookmarksCountLikeFavorites() {
         fun doc(id: Int, tag: String) = Doc(id, listOf("by_$tag"), emptyList(), emptyList(), listOf(tag), 1)
         val all = signals(listOf(doc(1, "a"), doc(2, "b")), listOf(doc(2, "b"), doc(3, "c")), listOf(Signal(doc(3, "c"), 1.0), Signal(doc(1, "a"), .15), Signal(doc(4, "d"), 1.0)))
         assertEquals(listOf(2, 3, 1, 4), all.map { it.doc.id }) // each once
-        assertEquals(2.0, all[0].w, 0.001); assertTrue(all[1].w > 1.9); assertEquals(1.0, all[2].w, 0.001)
+        assertEquals(1.0, all[0].w, 0.001); assertTrue(all[1].w in .99..1.0); assertEquals(1.0, all[2].w, 0.001)
         val taste = buildTaste(all, emptyList(), emptyMap())
-        assertTrue(taste.weights.getValue("b") > taste.weights.getValue("a")); assertTrue(taste.artists.getValue("by_c") > taste.artists.getValue("by_a"))
+        assertEquals(taste.weights.getValue("a"), taste.weights.getValue("b"), 0.001); assertEquals(taste.artists.getValue("by_d"), taste.artists.getValue("by_c"), 0.01)
     }
     @Test fun pixivPicturesLeadToTheirPage() {
         fun leads(id: Int, source: String) = assertEquals("https://www.pixiv.net/artworks/$id", sourcePage(source))

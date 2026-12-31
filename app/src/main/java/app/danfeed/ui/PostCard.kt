@@ -126,11 +126,12 @@ fun pictureRequest(context: Context, post: Post): ImageRequest {
     val look = LocalLook.current; val nav = LocalNav.current
     val post = entry.post; val artist = post.artist
     val openArtist = { if (artist != null) nav.openTag(artist, TagKind.ARTIST) }
+    val why = entry.item.why.takeIf { LocalApp.current.settings.reasons }
     Row(Modifier.clickable(onClickLabel = "Open post") { nav.openPost(entry) }.padding(start = 14.dp, end = 12.5.dp, top = 11.dp, bottom = 2.dp)) {
-        Box(Modifier.padding(top = if (entry.item.why != null) 20.dp else 0.dp).clip(CircleShape).clickable(onClick = openArtist).semantics { contentDescription = if (artist != null) "About ${artistName(artist)}" else "Unknown artist" }) { Avatar(artist, 40.dp) }
+        Box(Modifier.padding(top = if (why != null) 20.dp else 0.dp).clip(CircleShape).clickable(onClick = openArtist).semantics { contentDescription = if (artist != null) "About ${artistName(artist)}" else "Unknown artist" }) { Avatar(artist, 40.dp) }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            entry.item.why?.let { Text(it, color = look.dim, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 2.dp)) }
+            why?.let { Text(it, color = look.dim, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 2.dp)) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(artist?.let(::artistName) ?: "Unknown artist", Modifier.weight(1f, false).clickable(onClick = openArtist), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (artist != null) Text("@$artist", Modifier.weight(1f, false).padding(start = 5.dp), look.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -42,6 +42,7 @@ data class Settings(
     val ratings: Set<String> = setOf("g", "s"), val preferNsfw: Boolean = false, val autoplay: Boolean = true,
     val avatars: Boolean = true, val theme: String = "gray",
     val bars: Boolean = false, // bars of frosted glass instead of the floating dock
+    val reasons: Boolean = true, // "Because you like …" above posts
 )
 
 private const val BACKUP = "booruscrollBackup" // marks a backup file as one
@@ -88,12 +89,12 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
     private fun readSettings(): Settings {
         val o = shared.obj("settings") ?: return Settings()
         return Settings(o.optJSONArray("ratings")?.strings()?.toSet()?.takeIf { it.isNotEmpty() } ?: setOf("g", "s"), o.optBoolean("preferNsfw"),
-            o.optBoolean("autoplay", true), o.optBoolean("avatars", true), o.optString("theme", "gray"), o.optBoolean("bars"))
+            o.optBoolean("autoplay", true), o.optBoolean("avatars", true), o.optString("theme", "gray"), o.optBoolean("bars"), o.optBoolean("reasons", true))
     }
     fun update(new: Settings) {
         settings = new
         shared.put("settings", JSONObject().put("ratings", JSONArray(new.ratings.toList())).put("preferNsfw", new.preferNsfw)
-            .put("autoplay", new.autoplay).put("avatars", new.avatars).put("theme", new.theme).put("bars", new.bars).toString())
+            .put("autoplay", new.autoplay).put("avatars", new.avatars).put("theme", new.theme).put("bars", new.bars).put("reasons", new.reasons).toString())
     }
 
     // ------------------------------------------------------------ taste
@@ -655,8 +656,8 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
     private fun leads(n: Int): List<Pair<String, Doc>> {
         val from = likes.filter { it.w == 1.0 }.map { it.doc } + docs
         val out = LinkedHashMap<String, Doc>()
-        // Bookmarks are few next to the favorites, so they get a share of their own that grows with them, up to half.
-        val marked = markDocs; val share = if (from.isEmpty()) 1.0 else min(.5, 2.0 * marked.size / (2 * marked.size + min(from.size, 60)))
+        // A bookmark gets picked as often as a favorite does.
+        val liked = from.mapTo(HashSet()) { it.id }; val marked = markDocs.filter { it.id !in liked }; val share = marked.size.toDouble() / max(1, marked.size + from.size)
         if (from.isNotEmpty() || marked.isNotEmpty()) for (tries in 0 until n * 4) {
             if (out.size == n) break
             val some = if (marked.isNotEmpty() && Random.nextDouble() < share) marked else from

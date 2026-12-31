@@ -182,6 +182,7 @@ private val below @Composable get() = WindowInsets.navigationBars.asPaddingValue
             Heading("Display")
             Toggle("Play videos automatically", s.autoplay, "Muted in the feed until you turn the sound on.") { app.update(app.settings.copy(autoplay = it)) }
             Toggle("Artists’ real profile pictures", s.avatars, "Asks Pixiv, Bluesky, DeviantArt, or Unavatar (a third-party service, for X accounts) for the picture.") { app.update(app.settings.copy(avatars = it)) }
+            Toggle("Why you see a post", s.reasons, "The small line above posts in For you, such as “Because you like blue eyes”.") { app.update(app.settings.copy(reasons = it)) }
         }
         item {
             Heading("Recommendations")

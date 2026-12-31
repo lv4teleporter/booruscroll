@@ -17,11 +17,11 @@ class Signal(val doc: Doc, val w: Double)
 
 class Taste(val weights: Map<String, Double> = emptyMap(), val artists: Map<String, Double> = emptyMap(), val norm: Double = 1.0)
 
-/** What the reader's taste is made of. The newest count the most, and a bookmark twice as much as a favorite. A post counts once, however it was kept. */
+/** What the reader's taste is made of. The newest count the most, and a bookmark as much as a favorite. A post counts once, however it was kept. */
 fun signals(favorites: List<Doc>, marked: List<Doc>, likes: List<Signal>): List<Signal> {
     fun fade(i: Int) = 0.3 + 0.7 * 0.5.pow(i / 200.0)
     val marks = marked.mapTo(HashSet()) { it.id }; val known = favorites.mapTo(HashSet(marks)) { it.id }
-    return marked.mapIndexed { i, d -> Signal(d, 2 * fade(i)) } + favorites.mapIndexed { i, d -> Signal(d, fade(i)) }.filter { it.doc.id !in marks } + likes.filter { it.doc.id !in known }
+    return marked.mapIndexed { i, d -> Signal(d, fade(i)) } + favorites.mapIndexed { i, d -> Signal(d, fade(i)) }.filter { it.doc.id !in marks } + likes.filter { it.doc.id !in known }
 }
 
 /** Weight per tag: how much more often it shows up in liked posts than on the site overall. */

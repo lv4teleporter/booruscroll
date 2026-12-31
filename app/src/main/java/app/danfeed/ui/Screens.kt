@@ -295,6 +295,13 @@ class Collapse {
 @Composable private fun Refreshable(list: PostList, below: Dp, onRefresh: () -> Unit, content: @Composable () -> Unit) {
     val look = LocalLook.current
     val state = rememberPullToRefreshState()
+    // A light bump once letting go would refresh. Pulling back and forth over that point bumps each time.
+    val view = androidx.compose.ui.platform.LocalView.current
+    LaunchedEffect(state) {
+        snapshotFlow { state.distanceFraction >= 1f }.collect { far ->
+            if (far && !list.refreshing) androidx.core.view.ViewCompat.performHapticFeedback(view, androidx.core.view.HapticFeedbackConstantsCompat.GESTURE_THRESHOLD_ACTIVATE)
+        }
+    }
     PullToRefreshBox(list.refreshing, onRefresh, Modifier.fillMaxSize(), state, indicator = {
         PullToRefreshDefaults.Indicator(state, list.refreshing, Modifier.align(Alignment.TopCenter).padding(top = below), look.raise, look.accent)
     }) { content() }
