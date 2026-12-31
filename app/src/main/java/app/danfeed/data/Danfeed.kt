@@ -724,8 +724,12 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
 
     // ------------------------------------------------------------ For you, within one tag
 
-    /** The posts of one tag or artist, the ones most like the reader's favorites first. */
+    /** The posts of one tag, artist or whole search, the ones most like the reader's favorites first. */
     inner class TagFeed(private val tag: String, private val byArtist: Boolean) {
+        private val terms = tag.split(' ').filter { it.isNotEmpty() }
+        private val own = terms.toSet()
+        /** How many more tags a search may have. Where there's no room, the feed still chooses from the latest posts. */
+        private val room get() = if (terms.any { it.startsWith("~") }) 0 else me.tagLimit - terms.size // "either" would mix with theirs
         private val found = LinkedHashMap<Int, Item>(); private val taken = HashSet<Int>()
         private val before = ArrayList<Item>(); private var count = 0
         private var round = 0; private var done = false; private var more: Deferred<Unit>? = null
@@ -737,8 +741,8 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
                 found.clear(); taken.clear(); before.clear(); count = 0; round = 0; done = false
                 val limited = me.tagLimit < 40
                 // What else the reader likes, in a new order each time, so the page isn't the same twice.
-                tastes = taste.weights.entries.filter { it.value > 0 && it.key != tag }.sortedByDescending { it.value }.take(90).map { it.key }.shuffled().chunked(if (limited) 1 else 15)
-                artists = if (limited || byArtist) emptyList() else likedArtists().filter { it != tag }.chunked(min(40, site.orSize))
+                tastes = if (room < 1) emptyList() else taste.weights.entries.filter { it.value > 0 && it.key !in own }.sortedByDescending { it.value }.take(90).map { it.key }.shuffled().chunked(if (limited) 1 else 15)
+                artists = if (limited || byArtist || room < 1) emptyList() else likedArtists().filter { it !in own }.chunked(min(40, site.orSize))
             }
             val began = System.currentTimeMillis()
             enough(n)
@@ -775,7 +779,7 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
             artists.getOrNull(i)?.let { names -> ask("$tag " + either(names), "artist") { p -> p.artists.firstOrNull { it in names }?.let { "You like " + pretty(it) } } }
             val per = if (me.tagLimit < 40) 3 else 1 // one at a time there, so a few of them
             for (names in tastes.drop(i * per).take(per)) ask("$tag " + either(names), "tags") { p -> names.filter { it in p.tags }.maxByOrNull { taste.weights[it] ?: 0.0 }?.let { "Because you like " + pretty(it) } }
-            if (me.tagLimit >= 2) ask("$tag order:score", "popular", i + 1) { null }
+            if (room >= 1 && terms.none { it.startsWith("order:") }) ask("$tag order:score", "popular", i + 1) { null }
             searches += async {
                 try {
                     val posts = search("$tag $notMine", 100, i + 1, rush = rush)
@@ -793,7 +797,7 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
         private fun add(posts: List<Post>, source: String, reason: (Post) -> String?): Int {
             val known = docs.mapTo(HashSet()) { it.id }
             for (p in posts) {
-                if (p.family in taken || p.id in known || !isAllowed(p, ratings, mutes - tag, me.blacklist)) continue
+                if (p.family in taken || p.id in known || !isAllowed(p, ratings, mutes - own, me.blacklist)) continue
                 val item = found.getOrPut(p.id) { Item(p, Random.nextDouble() * 0.4) }
                 item.sources += source
                 if (source !in item.reasons) reason(p)?.let { item.reasons[source] = it }

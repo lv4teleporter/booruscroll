@@ -89,9 +89,11 @@ import androidx.compose.ui.unit.sp
 import app.danfeed.core.EXCLUDED_WHEN_NSFW
 import app.danfeed.core.Kind
 import app.danfeed.core.Suggestion
+import app.danfeed.core.Tag
 import app.danfeed.core.artistName
 import app.danfeed.core.pretty
 import app.danfeed.data.ArtistLink
+import app.danfeed.data.Danfeed
 import coil3.compose.AsyncImage
 import kotlin.math.absoluteValue
 import kotlinx.coroutines.CancellationException
@@ -366,10 +368,9 @@ class Collapse {
     }
     fun choose(s: Suggestion, combine: Boolean) {
         val sign = text.trim().firstOrNull()?.takeIf { it == '-' || it == '~' }?.toString() ?: ""
-        val kind = when (s.tag.category) { 1 -> TagKind.ARTIST; 3 -> TagKind.SERIES; 4 -> TagKind.CHARACTER; 2 -> TagKind.SPECIES; else -> null }
         if (!combine) manager.clearFocus()
-        if (combine || sign.isNotEmpty() || nav.terms.isNotEmpty() || kind == null) nav.search(nav.terms + (sign + s.tag.name))
-        else { nav.searchText = ""; nav.openTag(s.tag.name, kind) }
+        if (combine || sign.isNotEmpty() || nav.terms.isNotEmpty()) nav.search(nav.terms + (sign + s.tag.name))
+        else { nav.searchText = ""; app.rememberSearch(s.tag.name); nav.openTag(s.tag.name, kindOf(s.tag)) }
     }
     fun submit() {
         val typed = text.trim().lowercase()
@@ -379,7 +380,7 @@ class Collapse {
         scope.launch {
             val best = app.suggest(bare, 1).firstOrNull()
             if (best != null && (best.tag.name == name || best.via == name || (' ' in bare && best.tag.name.startsWith(name)))) choose(best, false)
-            else nav.search(nav.terms + typed.split(Regex("\\s+")))
+            else exactTag(app, name)?.let { choose(it, false) } ?: nav.search(nav.terms + typed.split(Regex("\\s+")))
         }
     }
 
@@ -392,12 +393,13 @@ class Collapse {
                 if (found?.isEmpty() == true) item { Text("No tags match that.", Modifier.fillMaxWidth().padding(32.dp), look.dim, textAlign = TextAlign.Center) }
             }
             nav.terms.isNotEmpty() -> {
-                val pager = rememberPagerState(nav.searchOrder) { 2 }
+                val lists = nav.shownResults
+                val pager = key(lists.size) { rememberPagerState(nav.searchOrder) { lists.size } }
                 LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.collect { nav.searchOrder = it } }
                 Column(Modifier.padding(top = top)) {
-                    Tabs(listOf("Latest", "Top"), pager)
+                    Tabs(nav.resultTabs, pager)
                     HorizontalDivider(color = look.line)
-                    HorizontalPager(pager, Modifier.fillMaxSize(), key = { it }) { i -> PostColumn(nav.results[i], active && pager.settledPage == i, padding = PaddingValues(bottom = underDock), empty = "No posts match. Try fewer tags, or allow more ratings in Settings.") }
+                    HorizontalPager(pager, Modifier.fillMaxSize(), key = { it }) { i -> PostColumn(lists[i], active && pager.settledPage == i, padding = PaddingValues(bottom = underDock), empty = "No posts match. Try fewer tags, or allow more ratings in Settings.") }
                 }
             }
             else -> {
@@ -434,11 +436,19 @@ class Collapse {
         }
     }
 }
+/** A single tag has a page of its own, with "For you". Searches are for everything else. */
+private fun kindOf(tag: Tag) = when (tag.category) { 1 -> TagKind.ARTIST; 3 -> TagKind.SERIES; 4 -> TagKind.CHARACTER; 2 -> TagKind.SPECIES; else -> TagKind.GENERAL }
+/** The tag with this very name, also when it is too rare for the list in the app. */
+private suspend fun exactTag(app: Danfeed, name: String): Suggestion? {
+    if (' ' in name || name.startsWith('-') || name.startsWith('~') || '*' in name) return null
+    return app.suggest(name, 1).firstOrNull { it.tag.name == name } ?: try { app.suggestLive(name).firstOrNull { it.tag.name == name } } catch (e: java.io.IOException) { null }
+}
 @Composable private fun Recent(nav: Nav, searches: List<String>) {
+    val scope = rememberCoroutineScope()
     val app = LocalApp.current; val look = LocalLook.current
     if (searches.isEmpty()) return
     Row(Modifier.fillMaxWidth().padding(16.dp, 14.dp, 16.dp, 4.dp), Arrangement.SpaceBetween) { Title("Recent"); Text("Clear", Modifier.clickable { app.rememberSearch(null) }, look.accent) }
-    for (o in searches) Row(Modifier.fillMaxWidth().clickable { nav.search(o.split(' ')) }.padding(16.dp, 11.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { Icon(Icons.Clock, null, Modifier.size(20.dp), look.dim); Text(pretty(o)) }
+    for (o in searches) Row(Modifier.fillMaxWidth().clickable { scope.launch { exactTag(app, o)?.let { nav.openTag(o, kindOf(it.tag)) } ?: nav.search(o.split(' ')) } }.padding(16.dp, 11.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) { Icon(Icons.Clock, null, Modifier.size(20.dp), look.dim); Text(pretty(o)) }
 }
 /** The characters and series that stand out among today's popular posts. */
 @Composable private fun Trending(nav: Nav) {

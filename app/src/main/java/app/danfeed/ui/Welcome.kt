@@ -155,6 +155,7 @@ class Setup(private val app: DanfeedApp, start: DanfeedApp.Session? = null) {
     val owner = LocalLifecycleOwner.current
     // Coming back from the login page.
     LaunchedEffect(feed) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+        if (!found && visits > 0 && feed.hasAccount && feed.me.id != null) found = true // the login screen already saw to it
         if (!found) { checking = true; found = feed.lookForLogin(); checking = false }
         if (found && visits > 0) setup.loggedIn()
     } }
@@ -162,7 +163,7 @@ class Setup(private val app: DanfeedApp, start: DanfeedApp.Session? = null) {
     when {
         found -> Page(setup, "You’re logged in", "${site.title} knows who you are. Your favorites there will shape the feed.", { Big("Continue") { setup.loggedIn() } }) {}
         else -> Page(setup, "Log in to ${site.title}", (if (site.needsLogin) "Gelbooru only answers apps for people with an account. If you make one, that opens in your browser; come back here to log in with it." else "Your favorites will shape the feed, and hearts you tap are saved to your account.") +
-            "\n\nThe login page opens inside ${BuildConfig.NAME}. Your password goes to ${site.title} only.", {
+            "\n\nYour password goes straight to ${site.title}. ${BuildConfig.NAME} doesn’t save it.", {
                 Big("Log in") { open(session.nav::logIn) }
                 if (site.signUpUrl != null) Big("Create a free account", solid = false) { if (site.signUpOutside) session.nav.signUp() else open(session.nav::signUp) }
                 if (site.needsLogin) Text("Use an API key instead", Modifier.clip(CircleShape).clickable(role = Role.Button) { typing = true }.padding(16.dp, 10.dp), look.accent)

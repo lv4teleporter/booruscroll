@@ -12,6 +12,7 @@ import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
@@ -24,6 +25,7 @@ import android.view.ViewOutlineProvider;
 import android.view.animation.DecelerateInterpolator;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -36,9 +38,11 @@ import android.widget.TextView;
 import app.danfeed.data.Site;
 import org.json.JSONArray;
 import org.json.JSONException;
+import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.function.Consumer;
 
 /**
  * The sites' own pages, in a sheet over the feed: the feed shows dimmed behind it, and the bar on top
@@ -56,7 +60,13 @@ public class BrowserActivity extends Activity {
     private boolean login, simple; // simple: show only the login or sign-up form
     private boolean signUp;
     private String formScript;
-    private TextView next;
+    private TextView next, note;
+    // Logging in with the app's own form: the site's page waits behind it, and only shows when it wants something from the reader.
+    private LoginPanel panel;
+    private boolean own, revealed, sent, checking, checkAgain, broken;
+    private String fillScript, user, password; // forgotten as soon as they are sent
+    private int attempt, sentAt;
+    private long since;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -76,6 +86,9 @@ public class BrowserActivity extends Activity {
         int bar = mix(back, ink, 0.09f), dim = mix(back, ink, 0.66f);
         signUp = uri.toString().equals(from.getSignUpUrl());
         if (login) formScript = readAsset("login.js") + "(%s,'" + css(back) + "','" + css(bar) + "','" + css(mix(back, ink, 0.2f)) + "','" + css(ink) + "','" + css(dim) + "','#1d9bf0')";
+
+        own = login && !signUp;
+        if (login) fillScript = readAsset("fill.js");
 
         web = new WebView(this);
         web.getSettings().setJavaScriptEnabled(true);
@@ -97,12 +110,23 @@ public class BrowserActivity extends Activity {
             @Override public void onPageStarted(WebView view, String url, Bitmap icon) {
                 next.setVisibility(View.GONE);
                 loads++;
-                if (url.equals(from.getLoginUrl())) signUp = false;
-                if (login && simple) { view.setAlpha(0); simplify(loads, 0); }
+                broken = false;
+                if (signUp && url.equals(from.getLoginUrl())) { signUp = false; useOwn(true); }
+                if (login && simple && !own) { view.setAlpha(0); simplify(loads, 0); }
+            }
+            @Override public void onPageCommitVisible(WebView view, String url) {
+                if (own && sent && loads > sentAt) check(false); // no need to wait for its pictures
+            }
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (!request.isForMainFrame() || !own) return;
+                broken = true;
+                if (user != null || sent) refuse("Couldn’t reach " + site + ". Check your connection and try again.");
             }
             @Override public void onPageFinished(WebView view, String url) {
                 // Any page after the first one: the login may have worked.
-                if (login && loads > 1 && !closing) lookForLogin(from, url);
+                if (closing || broken) return;
+                if (own) { if (sent && loads > sentAt) check(true); }
+                else if (login && loads > 1) lookForLogin(from, url, ok -> { if (ok) close(); });
             }
         });
 
@@ -142,7 +166,19 @@ public class BrowserActivity extends Activity {
         sheet.setClickable(true); // taps on the sheet don't reach the area behind it
         sheet.addView(top, LinearLayout.LayoutParams.MATCH_PARENT, dp(56));
         sheet.addView(progress, LinearLayout.LayoutParams.MATCH_PARENT, dp(3));
-        sheet.addView(web, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        note = new TextView(this);
+        note.setTextColor(ink);
+        note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        note.setPadding(dp(20), dp(10), dp(20), dp(14));
+        note.setVisibility(View.GONE);
+        sheet.addView(note, LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        FrameLayout content = new FrameLayout(this);
+        content.addView(web);
+        if (login) {
+            panel = new LoginPanel(this, site, from == Site.DANBOORU ? "Username or email" : "Username", back, bar, mix(back, ink, 0.2f), ink, dim, this::logIn, () -> useOwn(false));
+            content.addView(panel);
+        }
+        sheet.addView(content, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         next = new TextView(this);
         next.setTextColor(back);
         next.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
@@ -174,22 +210,132 @@ public class BrowserActivity extends Activity {
         });
         SystemBars.setSheet(root, light);
         setContentView(root);
+        if (login) cover(own);
         dragToClose(top);
 
         if (state == null) {
             scrim.setAlpha(0);
             sheet.setTranslationY(getResources().getDisplayMetrics().heightPixels);
             scrim.animate().alpha(1).setDuration(220);
-            sheet.animate().translationY(0).setDuration(300).setInterpolator(new DecelerateInterpolator(2f));
+            sheet.animate().translationY(0).setDuration(300).setInterpolator(new DecelerateInterpolator(2f)).withEndAction(() -> { if (own && !closing) panel.begin(); });
         }
         web.loadUrl(uri.toString());
     }
 
-    /** Hides everything but the form as soon as it is there. The page stays invisible until then, but never for long. */
+    /** Shows the app's form over the page, or the page itself. */
+    private void cover(boolean on) {
+        revealed = !on;
+        panel.setVisibility(on ? View.VISIBLE : View.GONE);
+        web.setFocusable(!on);
+        web.setFocusableInTouchMode(!on);
+        web.setImportantForAccessibility(on ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS : View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        if (on) { note.setVisibility(View.GONE); next.setVisibility(View.GONE); web.setAlpha(1); }
+    }
+    /** Switches between the app's form and logging in on the site's page by hand. */
+    private void useOwn(boolean on) {
+        own = on;
+        attempt++;
+        user = password = null;
+        sent = false;
+        panel.setBusy(false);
+        if (!on) panel.keyboard(false);
+        cover(on);
+        if (!on) { simple = true; web.setAlpha(0); simplify(loads, 0); }
+        showTitle(web.getTitle());
+    }
+    private void logIn(String name, String secret) {
+        user = name; password = secret;
+        sent = false;
+        since = 0;
+        int now = ++attempt;
+        Site from = Links.site(getIntent().getData());
+        // Anything but a page with the form (after an error, or a login that went elsewhere) starts over.
+        web.evaluateJavascript("!!document.querySelector('input[type=password]') || document.readyState !== 'complete'", ready -> {
+            if (now != attempt || closing || isDestroyed()) return;
+            boolean fresh = broken || web.getUrl() == null || !"true".equals(ready);
+            if (fresh) web.loadUrl(from.getLoginUrl());
+            web.postDelayed(() -> fill(now), fresh ? 400 : 0);
+        });
+    }
+    private void fill(int now) {
+        if (now != attempt || user == null || closing || isDestroyed()) return;
+        web.evaluateJavascript(fillScript + "(" + JSONObject.quote(user) + "," + JSONObject.quote(password) + ")", answer -> {
+            if (now != attempt || user == null || closing || isDestroyed()) return;
+            String state = answer.replace("\"", "");
+            long time = SystemClock.elapsedRealtime();
+            if (state.equals("sent") || state.equals("back") || state.equals("left")) {
+                Log.i("danfeed", "login|" + state);
+                user = password = null;
+                sent = true;
+                sentAt = state.equals("sent") ? loads : loads - 1;
+                cover(true);
+                if (!state.equals("sent")) check(true);
+                web.postDelayed(() -> { if (now == attempt && sent && !revealed && !closing) refuse(site + " is taking too long to answer. Try again."); }, 40000);
+                return;
+            }
+            boolean waiting = state.equals("captcha") || state.equals("none");
+            if (!waiting) since = 0; else if (since == 0) since = time;
+            if (!revealed && (state.equals("terms") || waiting && time - since > 5000)) {
+                Log.i("danfeed", "login|shows the page: " + state);
+                reveal(state.equals("captcha") ? site + " wants to check that you’re human. Do that here, and you’ll be logged in." : site + " wants something from you first. Once that’s done, you’ll be logged in.", state.equals("captcha"));
+            }
+            web.postDelayed(() -> fill(now), 150);
+        });
+    }
+    private void reveal(String why, boolean form) {
+        cover(false);
+        note.setText(why);
+        note.setVisibility(View.VISIBLE);
+        if (form) web.evaluateJavascript(formScript.replace("(%s,", "(false,false,'" + site + "',"), null);
+    }
+    private void refuse(String why) {
+        attempt++;
+        user = password = null;
+        sent = false;
+        cover(true);
+        panel.fail(why, false);
+    }
+    /** The login was sent and another page came. */
+    private void check(boolean last) {
+        if (checking) { checkAgain |= last; return; }
+        int now = attempt;
+        checking = true;
+        web.evaluateJavascript(READ_ANSWER, answer -> {
+            if (closing || isDestroyed()) return;
+            String said = "";
+            boolean form = false;
+            try { JSONArray read = new JSONArray(answer); form = read.getBoolean(0); said = read.getString(1); } catch (JSONException e) { /* still an empty page */ }
+            if (now != attempt || form) {
+                checking = false;
+                boolean finished = last || checkAgain;
+                checkAgain = false;
+                if (now == attempt && finished) {
+                    Log.i("danfeed", "login|came back|" + said);
+                    refuse(said.isEmpty() ? site + " didn’t accept that login. Check your username and password." : site + " says: " + said);
+                }
+                return;
+            }
+            lookForLogin(Links.site(getIntent().getData()), web.getUrl(), ok -> {
+                checking = false;
+                boolean more = checkAgain;
+                checkAgain = false;
+                if (closing || isDestroyed()) return;
+                if (ok) { panel.done(); close(); }
+                else if (now != attempt) return;
+                else if (more) check(true);
+                else if (last && !revealed) reveal("You’re not logged in yet. If " + site + " asks for something here, like a code, finish it on this page.", false);
+            });
+        });
+    }
+    /** Is there a login form (again), and does the page say why? */
+    private static final String READ_ANSWER = "(() => { const form = [...document.forms].some(f => f.querySelectorAll('input[type=password]').length === 1);"
+        + "const said = !form ? '' : [...document.querySelectorAll('body *')].filter(e => !e.children.length && !/^(SCRIPT|STYLE|NOSCRIPT|OPTION|A)$/.test(e.tagName) && e.getClientRects().length)"
+        + ".map(e => e.innerText.trim()).find(t => t.length > 5 && t.length < 200 && /incorrect|invalid|wrong|failed|denied|banned|too many|expired|captcha/i.test(t)) || ''; return [form, said]; })()";
+
     /** Gelbooru's key is read by its own page, where the login surely counts. The others are asked by the app. */
-    private void lookForLogin(Site from, String url) {
+    private void lookForLogin(Site from, String url, Consumer<Boolean> done) {
         DanfeedApp app = (DanfeedApp) getApplication();
-        if (from != Site.GELBOORU) { app.afterLoginPage(0, null, this::close); return; }
+        if (from != Site.GELBOORU || url == null) { app.afterLoginPage(0, null, done); return; }
         Uri at = Uri.parse(url);
         StringBuilder cookies = new StringBuilder(); // only what they are called, for finding problems
         String all = CookieManager.getInstance().getCookie(url);
@@ -199,20 +345,21 @@ public class BrowserActivity extends Activity {
             if (closing || isDestroyed()) return;
             try {
                 JSONArray read = new JSONArray(answer);
-                app.afterLoginPage(read.getInt(0), read.getString(1), this::close);
+                app.afterLoginPage(read.getInt(0), read.getString(1), done);
             } catch (JSONException e) {
                 Log.i("danfeed", "login|the page couldn't read the options");
-                app.afterLoginPage(0, null, this::close);
+                app.afterLoginPage(0, null, done);
             }
         });
     }
     private static final String READ_OPTIONS = "(() => { try { const r = new XMLHttpRequest(); r.open('GET', '/index.php?page=account&s=options', false); r.send(); return [r.status, r.responseText]; } catch (e) { return null; } })()";
 
+    /** Hides everything but the form as soon as it is there. The page stays invisible until then, but never for long. */
     private void simplify(int load, int tries) {
         web.postDelayed(() -> {
-            if (closing || isDestroyed() || load != loads || !simple) return;
+            if (closing || isDestroyed() || load != loads || !simple || own) return;
             web.evaluateJavascript(formScript.replace("(%s,", "(" + signUp + "," + (load > 1) + ",'" + site + "',"), answer -> {
-                if (closing || isDestroyed() || load != loads || !simple) return;
+                if (closing || isDestroyed() || load != loads || !simple || own) return;
                 boolean form = "\"form\"".equals(answer), none = "\"none\"".equals(answer);
                 if (form || none || tries > 50) web.animate().alpha(1).setDuration(150);
                 // Signed up, most likely: that doesn't always log in as well.
@@ -269,8 +416,12 @@ public class BrowserActivity extends Activity {
     private void showMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor, Gravity.END);
         String url = web.getUrl() == null ? String.valueOf(getIntent().getData()) : web.getUrl();
-        if (login) add(menu, simple ? "Show the full page" : "Show only the form", () -> showOnlyForm(!simple));
-        add(menu, "Reload", web::reload);
+        if (own) add(menu, "Use the site’s own page", () -> useOwn(false));
+        else if (login) {
+            if (!signUp) add(menu, "Use the app’s login", () -> useOwn(true));
+            add(menu, simple ? "Show the full page" : "Show only the form", () -> showOnlyForm(!simple));
+        }
+        if (!own || revealed) add(menu, "Reload", web::reload);
         add(menu, "Open in browser", () -> Links.openOutside(this, Uri.parse(url)));
         add(menu, "Copy link", () -> getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(site + " link", url)));
         add(menu, "Share", () -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null)));
@@ -341,7 +492,7 @@ public class BrowserActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (web != null && !closing && web.canGoBack()) web.goBack(); else close();
+        if (web != null && !closing && !own && web.canGoBack()) web.goBack(); else close();
     }
 
     @Override protected void onPause() {

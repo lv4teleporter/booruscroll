@@ -109,10 +109,10 @@ class DanfeedApp : Application(), SingletonImageLoader.Factory {
         }
     }
     /** A login page moved on to another page: did it work? */
-    fun afterLoginPage(status: Int, options: String?, done: Runnable) {
-        val feed = (setup?.session ?: session)?.feed ?: return
+    fun afterLoginPage(status: Int, options: String?, done: java.util.function.Consumer<Boolean>) {
+        val feed = (setup?.session ?: session)?.feed ?: return done.accept(false)
         if (options != null) feed.readOptions(status, options)
-        scope.launch { if (feed.lookForLogin()) done.run() }
+        scope.launch { done.accept(feed.lookForLogin()) }
     }
 
     override fun newImageLoader(context: PlatformContext) = ImageLoader.Builder(context)

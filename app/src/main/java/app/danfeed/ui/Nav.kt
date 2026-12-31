@@ -95,9 +95,17 @@ class Nav(val app: Danfeed, private val activity: () -> Activity?) {
     var terms by mutableStateOf(emptyList<String>())
     var searchText by mutableStateOf("")
     var searchOrder by mutableStateOf(0)
-    val results = listOf<() -> String>({ terms.joinToString(" ") }, { (terms + listOfNotNull("order:score".takeIf { terms.none { t -> t.startsWith("order:") } })).joinToString(" ") }).map { pages(it) }
+    private var searchFeed = app.TagFeed("", false)
+    var personalResults by mutableStateOf(false); private set // whether they start with "For you", as on a tag's page
+    val resultTabs get() = listOfNotNull("For you".takeIf { personalResults }, "Latest", "Top")
+    val shownResults get() = if (personalResults) results else results.drop(1)
+    private val results = listOf(PostList(app) { first -> app.start(); checkLimit(terms.joinToString(" ")); searchFeed.next(first) }) + listOf<() -> String>({ terms.joinToString(" ") }, { (terms + listOfNotNull("order:score".takeIf { terms.none { t -> t.startsWith("order:") } })).joinToString(" ") }).map { pages(it) }
     fun search(next: List<String>) {
+        val new = terms.isEmpty()
         terms = next.distinct()
+        searchFeed = app.TagFeed(terms.joinToString(" "), false)
+        // A search starts on Latest (a tag's own page on "For you"), and stays on the chosen tab while it is being refined.
+        if (new || personalResults != app.isPersonal) { personalResults = app.isPersonal; searchOrder = resultTabs.indexOf("Latest") }
         searchText = ""
         results.forEach { it.reset() }
         if (terms.isNotEmpty()) app.rememberSearch(terms.joinToString(" "))
@@ -112,9 +120,7 @@ class Nav(val app: Danfeed, private val activity: () -> Activity?) {
             val out = ArrayList<Item>()
             while (out.isEmpty()) { // a page can be all filtered out; look further, but not forever
                 val wanted = tags()
-                // Sorting counts as a tag, so on a free account "Top" leaves room for one other.
-                val limit = app.me.tagLimit; val count = wanted.split(' ').count { it.isNotEmpty() }
-                if (count > limit) throw ApiError("your ${app.site.title} account can search $limit tags at once" + if (wanted.endsWith(" order:score")) ", and sorting by Top uses one of them. Try Latest, or remove a tag." else ". Remove a tag to search.", 422, null)
+                checkLimit(wanted)
                 val found = if (favorites) app.favoritesPage(wanted, 20, next) else app.search(wanted, 20, next, rush = true) // what was just opened goes before everything else
                 if (found.isEmpty()) break
                 next++
@@ -125,6 +131,11 @@ class Nav(val app: Danfeed, private val activity: () -> Activity?) {
             if (out.isNotEmpty()) onFound(out.map { it.post })
             out
         }
+    }
+    private fun checkLimit(wanted: String) {
+        // Sorting counts as a tag, so on a free account "Top" leaves room for one other.
+        val limit = app.me.tagLimit; val count = wanted.split(' ').count { it.isNotEmpty() }
+        if (count > limit) throw ApiError("your ${app.site.title} account can search $limit tags at once" + if (wanted.endsWith(" order:score")) ", and sorting by Top uses one of them. Try Latest, or remove a tag." else ". Remove a tag to search.", 422, null)
     }
     fun resetLists() {
         app.forgetTrends()
