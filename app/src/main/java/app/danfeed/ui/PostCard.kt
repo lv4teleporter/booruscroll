@@ -1,6 +1,10 @@
 package app.danfeed.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.os.Build
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -29,8 +33,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -52,6 +58,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -69,17 +76,18 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.danfeed.core.Post
 import app.danfeed.core.artistName
 import app.danfeed.core.pretty
-import app.danfeed.core.sourcePage
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.launch
 
@@ -118,7 +126,7 @@ fun pictureRequest(context: Context, post: Post): ImageRequest {
     val look = LocalLook.current; val nav = LocalNav.current
     val post = entry.post; val artist = post.artist
     val openArtist = { if (artist != null) nav.openTag(artist, TagKind.ARTIST) }
-    Row(Modifier.clickable(onClickLabel = "Open post") { nav.openPost(entry) }.padding(start = 14.dp, end = 14.dp, top = 11.dp, bottom = 2.dp)) {
+    Row(Modifier.clickable(onClickLabel = "Open post") { nav.openPost(entry) }.padding(start = 14.dp, end = 12.5.dp, top = 11.dp, bottom = 2.dp)) {
         Box(Modifier.padding(top = if (entry.item.why != null) 20.dp else 0.dp).clip(CircleShape).clickable(onClick = openArtist).semantics { contentDescription = if (artist != null) "About ${artistName(artist)}" else "Unknown artist" }) { Avatar(artist, 40.dp) }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
@@ -184,19 +192,82 @@ fun pictureRequest(context: Context, post: Post): ImageRequest {
     }
 }
 
-/** Not for me, open post, favorite, source. */
+/** Where the middle of each button is, from the left edge of the picture (0) to its right edge (1): the same places as on X. */
+private val PLACES = floatArrayOf(.0237f, .2645f, .5052f, .746f, .849f, .974f)
+/** Not for me, open post, favorite, bookmark, share, download. */
 @Composable fun Actions(entry: Entry, modifier: Modifier = Modifier, tint: Color = LocalLook.current.dim, big: Boolean = false, onHide: () -> Unit = {}) {
     val nav = LocalNav.current; val app = LocalApp.current
     val post = entry.post
-    val size = if (big) 24.dp else 18.dp
-    Row(modifier.offset(x = if (big) 0.dp else (-9).dp).padding(top = 1.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+    val size = if (big) 24.dp else 18.5.dp
+    var sharing by remember { mutableStateOf(false) }
+    Layout({
         Act(Icons.Hide, "Not for me", tint, size) { onHide(); app.markSeen(post); app.dislike(post, true); entry.hidden = true }
         Act(Icons.Open, "Open on ${app.site.title}", tint, size) { nav.openUrl(app.site.postUrl(post.id)) }
         LikeButton(post, tint, size)
-        if (post.source.startsWith("http")) Act(Icons.Link, "Original source", tint, size) { nav.openUrl(sourcePage(post.source)) } else Spacer(Modifier.size(size + 18.dp))
+        MarkButton(post, tint, size)
+        IconButton(Icons.Share, "Share", tint = tint, size = size + 20.dp, iconSize = size, circle = false) { sharing = true }
+        DownloadButton(post, tint, size)
+    }, modifier) { buttons, limits ->
+        val width = limits.maxWidth; val icon = (size + 20.dp).roundToPx()
+        val narrow = minOf(icon, (width * (PLACES[4] - PLACES[3])).toInt()) // bookmark and share touch, but don't overlap
+        val parts = buttons.mapIndexed { i, it -> it.measure(if (i == 3 || i == 4) Constraints(maxWidth = narrow) else Constraints()) }
+        val height = parts.maxOf { it.height }
+        layout(width, height) {
+            parts.forEachIndexed { i, it ->
+                val half = if (i == 2) icon / 2 else it.width / 2 // the heart has a number after it
+                it.placeRelative((width * PLACES[i]).roundToInt() - half, (height - it.height) / 2)
+            }
+        }
     }
+    if (sharing) ShareSheet(app.site.postUrl(post.id), app.site.title) { sharing = false }
 }
 @Composable private fun Act(icon: ImageVector, label: String, tint: Color, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) = IconButton(icon, label, tint = tint, size = size + 20.dp, iconSize = size, onClick = onClick)
+
+/** What to do with the link to a post on its site. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable private fun ShareSheet(link: String, site: String, onClose: () -> Unit) {
+    val look = LocalLook.current; val app = LocalApp.current; val context = LocalContext.current
+    ModalBottomSheet(onClose, containerColor = look.raise, contentColor = look.text, dragHandle = null) {
+        @Composable fun choice(icon: ImageVector, text: String, onClick: () -> Unit) =
+            Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { onClose(); onClick() }.padding(24.dp, 16.dp), Arrangement.spacedBy(20.dp), Alignment.CenterVertically) {
+                Icon(icon, null, Modifier.size(24.dp), look.text); Text(text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            }
+        Column(Modifier.padding(top = 20.dp, bottom = 12.dp)) {
+            Text("Share this post", Modifier.padding(horizontal = 24.dp), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(link.substringAfter("://"), Modifier.padding(24.dp, 4.dp, 24.dp, 10.dp), look.dim, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            choice(Icons.Copy, "Copy $site link") {
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Link", link))
+                if (Build.VERSION.SDK_INT < 33) app.say("Link copied.") // newer ones say so themselves
+            }
+            choice(Icons.Share, "Share with an app") {
+                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link), null))
+            }
+        }
+    }
+}
+
+/** Pulses while the file is on its way. */
+@Composable private fun DownloadButton(post: Post, tint: Color, size: androidx.compose.ui.unit.Dp) {
+    val app = LocalApp.current; val look = LocalLook.current
+    val busy = post.id in app.downloading
+    val pulse = remember { Animatable(1f) }
+    LaunchedEffect(busy) { if (busy) while (true) { pulse.animateTo(.3f, tween(450)); pulse.animateTo(1f, tween(450)) } else pulse.snapTo(1f) }
+    IconButton(Icons.Download, "Download", Modifier.graphicsLayer { alpha = pulse.value }.semantics { if (busy) stateDescription = "Downloading" }, if (busy) look.accent else tint, size + 20.dp, size) { app.download(post) }
+}
+
+@Composable private fun MarkButton(post: Post, tint: Color, size: androidx.compose.ui.unit.Dp) {
+    val app = LocalApp.current; val look = LocalLook.current
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val on = app.isMarked(post)
+    val pop = remember { Animatable(1f) }
+    IconButton(if (on) Icons.MarkFilled else Icons.Mark, "Bookmark", Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value }.semantics { stateDescription = if (on) "Bookmarked" else "Not bookmarked" },
+        if (on) look.accent else tint, size + 20.dp, size, circle = false) {
+        app.toggleMark(post)
+        haptics.performHapticFeedback(if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+        if (!on) scope.launch { pop.snapTo(.5f); pop.animateTo(1f, spring(.38f, Spring.StiffnessMediumLow)) }
+    }
+}
 
 @Composable fun LikeButton(post: Post, tint: Color, size: androidx.compose.ui.unit.Dp) {
     val app = LocalApp.current; val look = LocalLook.current
@@ -229,6 +300,6 @@ fun pictureRequest(context: Context, post: Post): ImageRequest {
         }.graphicsLayer { scaleX = pop.value; scaleY = pop.value }, color)
         AnimatedContent(app.likeCount(post), Modifier.padding(start = 5.dp), transitionSpec = {
             if (targetState > initialState) slideInVertically { it } togetherWith slideOutVertically { -it } else slideInVertically { -it } togetherWith slideOutVertically { it }
-        }, label = "count") { Text(short(it), color = color, fontSize = if (size > 20.dp) 15.sp else 13.sp) }
+        }, label = "count") { Text(short(it), color = color, fontSize = if (size > 20.dp) 15.sp else 14.sp) }
     }
 }

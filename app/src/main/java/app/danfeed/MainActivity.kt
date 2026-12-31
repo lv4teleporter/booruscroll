@@ -47,6 +47,7 @@ import okio.Path.Companion.toOkioPath
 class DanfeedApp : Application(), SingletonImageLoader.Factory {
     /** The first site's memory, which also holds what all sites share: the settings and which site is in use. */
     val shared by lazy { Saved(this, Site.DANBOORU.database) }
+    val updates by lazy { Updates(this) }
     var activity: MainActivity? = null
     var previewUser: Int? = null
     private val scope = MainScope()
@@ -58,8 +59,7 @@ class DanfeedApp : Application(), SingletonImageLoader.Factory {
 
     fun open(site: Site): Session {
         val feed = Danfeed(this, site, shared).also { if (site == Site.DANBOORU) it.previewUser = previewUser }
-        val nav = Nav(feed) { activity }
-        nav.onCheckUpdates = { activity?.checkUpdates() }
+        val nav = Nav(feed, updates) { activity }
         nav.onSwitch = ::switchTo
         nav.onAdd = ::add
         nav.onLogOut = ::logOut
@@ -123,7 +123,6 @@ class DanfeedApp : Application(), SingletonImageLoader.Factory {
 }
 
 class MainActivity : ComponentActivity() {
-    private lateinit var updater: Updater
     private val app get() = application as DanfeedApp
 
     override fun onCreate(state: Bundle?) {
@@ -131,7 +130,6 @@ class MainActivity : ComponentActivity() {
         app.activity = this
         if (BuildConfig.BUILD_TYPE == "preview") intent.getIntExtra("user", 0).takeIf { it > 0 }?.let { app.previewUser = it }
         app.begin()
-        updater = Updater(this)
         useFastestDisplay()
         setContent {
             val session = app.session; val setup = app.setup
@@ -149,10 +147,7 @@ class MainActivity : ComponentActivity() {
                 else if (session != null) key(session) { CompositionLocalProvider(LocalApp provides session.feed, LocalNav provides session.nav) { Root(session.nav) } }
             }
         }
-        updater.checkQuietly()
     }
-
-    fun checkUpdates() = updater.checkNow()
 
     /** Some phones hold apps to 60 frames a second unless they ask. */
     private fun useFastestDisplay() {
@@ -164,7 +159,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        updater.resumed()
+        app.updates.resumed()
         app.session?.let { s -> s.feed.scope.launch { if (s.feed.checkLogin()) s.nav.resetLists() } }
     }
     override fun onPause() {
@@ -173,7 +168,6 @@ class MainActivity : ComponentActivity() {
         CookieManager.getInstance().flush()
     }
     override fun onDestroy() {
-        updater.close()
         if (app.activity === this) app.activity = null
         super.onDestroy()
     }

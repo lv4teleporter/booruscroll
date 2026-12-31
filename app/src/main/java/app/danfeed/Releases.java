@@ -17,18 +17,18 @@ import org.json.JSONObject;
  * Reads new versions from Danfeed's own web address: latest.json says what the newest one is, and app-<code>.apk lies next to it.
  * No Android classes, so it can be tested on a PC.
  */
-final class Releases {
+public final class Releases {
     private static final long MAX_BYTES = 100_000_000;
 
     interface Progress { void at(int percent); }
 
     /** A failure worth explaining to the reader. */
-    static final class Problem extends IOException { Problem(String message) { super(message); } }
+    public static final class Problem extends IOException { Problem(String message) { super(message); } }
 
-    static final class Release {
-        int code;
+    public static final class Release {
+        public int code;
         long size;
-        String version, notes, url, sha256;
+        public String version, notes, url, sha256;
     }
 
     static Release latest(String site) throws IOException {

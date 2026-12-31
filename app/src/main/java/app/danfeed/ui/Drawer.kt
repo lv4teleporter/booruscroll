@@ -30,16 +30,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,7 +62,10 @@ import app.danfeed.data.Site
 /** Shows which site this is, and opens the drawer. */
 @Composable fun SiteButton(nav: Nav, modifier: Modifier = Modifier) {
     val app = LocalApp.current
-    Box(modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button) { nav.drawer = true }.semantics { contentDescription = "Switch site" }, Alignment.Center) { SiteMark(app.site, 30.dp) }
+    Box(modifier.size(44.dp)) {
+        Box(Modifier.fillMaxSize().clip(CircleShape).clickable(role = Role.Button) { nav.drawer = true }.semantics { contentDescription = "Switch site" }, Alignment.Center) { SiteMark(app.site, 30.dp) }
+        UpdateDot(nav, Modifier.align(Alignment.TopEnd).padding(top = 1.dp, end = 1.dp).background(LocalLook.current.bg, CircleShape).padding(2.dp))
+    }
 }
 /** Swiping right where there is nothing further left opens the drawer, too. */
 @Composable fun Modifier.opensDrawer(nav: Nav) = nestedScroll(remember(nav) { object : NestedScrollConnection {
@@ -88,23 +94,36 @@ fun who(app: Danfeed): String? = when {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .55f)).clickable(remember { MutableInteractionSource() }, null, onClickLabel = "Close") { nav.drawer = false })
     }
     AnimatedVisibility(nav.drawer, enter = slideInHorizontally(tween(280, easing = Ease)) { -it }, exit = slideOutHorizontally(tween(200)) { -it }) {
-        val added = remember { app.addedSites() }; val more = added.size < Site.entries.size
-        fun go(site: Site) { nav.drawer = false; if (site != app.site) nav.onSwitch(site) }
-        Column(Modifier.fillMaxHeight().width(304.dp).clip(RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp)).background(look.raise).clickable(remember { MutableInteractionSource() }, null) {}
-            .draggable(rememberDraggableState { if (it < -6f) nav.drawer = false }, Orientation.Horizontal).statusBarsPadding().navigationBarsPadding()) {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp, 18.dp)) {
-                Text("Your sites", Modifier.padding(start = 12.dp, bottom = 12.dp), fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                for (site in added) { val on = site == app.site
-                    SiteRow(site, if (on) now ?: "" else app.whoOn(site), Modifier.background(if (on) look.lit else Color.Transparent).semantics { selected = on }) { go(site) }
-                }
-                if (more) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(role = Role.Button) { nav.drawer = false; nav.openSettings(Topic.ACCOUNTS) }.padding(12.dp, 11.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-                    Box(Modifier.size(42.dp).clip(RoundedCornerShape(24)).background(look.lit), Alignment.Center) { Icon(Icons.Plus, null, Modifier.size(20.dp), look.text) }
-                    Text("Add a site", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                }
+        val others = remember { app.addedSites() - app.site }
+        @Composable fun line(modifier: Modifier = Modifier) = HorizontalDivider(modifier.padding(horizontal = 18.dp), color = look.line)
+        @Composable fun place(icon: ImageVector, name: String, open: () -> Unit) =
+            Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { nav.drawer = false; open() }.padding(20.dp, 20.dp), Arrangement.spacedBy(22.dp), Alignment.CenterVertically) {
+                Icon(icon, null, Modifier.size(31.dp), look.text); Text(name, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
             }
-            HorizontalDivider(color = look.line)
-            Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { nav.drawer = false; nav.openSettings() }.padding(24.dp, 18.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-                Icon(Icons.Gear, null, Modifier.size(24.dp), look.text); Text("Settings", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Column(Modifier.fillMaxHeight().fillMaxWidth(.86f).widthIn(max = 360.dp).clip(RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp)).background(look.raise).clickable(remember { MutableInteractionSource() }, null) {}
+            .draggable(rememberDraggableState { if (it < -6f) nav.drawer = false }, Orientation.Horizontal).statusBarsPadding().navigationBarsPadding()) {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                // This site, and the others to switch to.
+                Row(Modifier.fillMaxWidth().padding(start = 18.dp, top = 22.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SiteMark(app.site, 46.dp); Spacer(Modifier.weight(1f))
+                    for (site in others) Box(Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button) { nav.drawer = false; nav.onSwitch(site) }.semantics { contentDescription = "Switch to ${site.title}" }, Alignment.Center) { SiteMark(site, 30.dp) }
+                    IconButton(Icons.More, "Your sites", tint = look.text, iconSize = 26.dp) { nav.drawer = false; nav.openSettings(Topic.ACCOUNTS) }
+                }
+                Text(app.site.title, Modifier.padding(start = 18.dp, top = 12.dp, end = 18.dp), fontSize = 25.sp, lineHeight = 31.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val total = app.favoriteTotal
+                val about = when {
+                    !app.site.localHearts && (app.loginRefused || app.me.id == null) -> buildAnnotatedString { append(now ?: "") }
+                    total == null -> buildAnnotatedString { append(now ?: "") }
+                    else -> buildAnnotatedString { withStyle(SpanStyle(look.text, fontWeight = FontWeight.Bold)) { append("%,d".format(total)) }; append(if (total == 1) " Favorite" else " Favorites") }
+                }
+                Text(about, Modifier.padding(start = 18.dp, top = 5.dp, end = 18.dp, bottom = 18.dp), look.dim, fontSize = 16.sp, lineHeight = 21.sp)
+                line(); Spacer(Modifier.height(8.dp))
+                place(Icons.Heart, "Favorites") { nav.section = Section.FAVORITES }
+                place(Icons.Mark, "Bookmarks") { nav.openBookmarks() } // this site's
+            }
+            line()
+            Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { nav.drawer = false; nav.openSettings() }.padding(20.dp, 20.dp), Arrangement.spacedBy(18.dp), Alignment.CenterVertically) {
+                Icon(Icons.Gear, null, Modifier.size(24.dp), look.text); Text("Settings", Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.SemiBold); UpdateDot(nav)
             }
         }
     }

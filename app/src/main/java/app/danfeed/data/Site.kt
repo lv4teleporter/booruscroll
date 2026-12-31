@@ -52,6 +52,8 @@ interface Booru {
     suspend fun posts(tags: String, limit: Int = 60, page: Any? = null, quiet: Boolean = false, rush: Boolean = false): List<Post>
     /** The account's favorites, newest first. */
     suspend fun favorites(user: Int, most: Int, quiet: Boolean): List<Doc>
+    /** How many favorites the account has in all; null if the site doesn't tell. */
+    suspend fun favoriteTotal(user: Int): Int? = null
     /** How many posts these tags have. [rough] is good enough for judging how rare something is. */
     suspend fun tagCounts(names: List<String>, rough: Boolean = false, quiet: Boolean = false): Map<String, Int>
     /** Adds or removes a favorite; returns an HTTP status. */

@@ -24,6 +24,9 @@ class Saved(context: Context, database: String) {
     /** For large values: the text is also put together off the screen's thread. */
     fun putLater(key: String, value: () -> String) = writer.execute { store.set(key, value()) }
     fun delete(key: String) { pending[key] = GONE; writer.execute { store.delete(key); pending.remove(key, GONE) } }
+    /** Many at once; returns when they are written. */
+    fun putAll(values: Map<String, String>) { writer.submit { store.setAll(values) }.get() }
+    fun close() { flush(); writer.shutdown(); store.close() }
     /** Waits until everything so far is written. */
     fun flush() { writer.submit {}.get() }
     private companion object { const val GONE = "\u0000gone" }

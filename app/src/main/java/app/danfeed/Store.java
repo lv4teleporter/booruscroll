@@ -29,5 +29,15 @@ public final class Store extends SQLiteOpenHelper {
         getWritableDatabase().insertWithOnConflict("kv", null, row, SQLiteDatabase.CONFLICT_REPLACE);
     }
 
+    /** All of them or none, and much faster than one by one. */
+    public void setAll(java.util.Map<String, String> values) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            for (java.util.Map.Entry<String, String> e : values.entrySet()) set(e.getKey(), e.getValue());
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+    }
+
     public void delete(String key) { getWritableDatabase().delete("kv", "k = ?", new String[] {key}); }
 }

@@ -44,15 +44,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.util.Log
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import app.danfeed.BuildConfig
 import app.danfeed.core.Suggestion
 import app.danfeed.core.pretty
 import app.danfeed.data.Danfeed
 import app.danfeed.data.Site
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-enum class Topic(val title: String) { THEME("Theme"), CONTENT("Content"), HIDDEN("Hidden tags"), ACCOUNTS("Accounts"), UPDATE("Update") }
+enum class Topic(val title: String) { THEME("Theme"), CONTENT("Content"), HIDDEN("Hidden tags"), ACCOUNTS("Accounts"), BACKUP("Backup"), UPDATE("Update") }
 
 /** The settings, or one topic of them, as a page of its own. */
 @Composable fun SettingsPage(nav: Nav, page: Nav.SettingsPage) {
@@ -71,6 +77,7 @@ enum class Topic(val title: String) { THEME("Theme"), CONTENT("Content"), HIDDEN
                 Topic.CONTENT -> Content(nav)
                 Topic.HIDDEN -> Hidden(nav)
                 Topic.ACCOUNTS -> Accounts(nav)
+                Topic.BACKUP -> Backup()
                 Topic.UPDATE -> Update(nav)
             }
         }
@@ -93,7 +100,8 @@ private val below @Composable get() = WindowInsets.navigationBars.asPaddingValue
         item { TopicRow(nav, Topic.CONTENT, Icons.Picture, if (app.site.safeOnly) "Videos, pictures, recommendations" else ratings) }
         item { TopicRow(nav, Topic.HIDDEN, Icons.Hide, listOfNotNull("${app.mutes.size} muted".takeIf { app.mutes.isNotEmpty() }, "$rules on your blacklist".takeIf { rules > 0 }).joinToString(", ").ifEmpty { "Muted and blacklisted tags" }) }
         item { TopicRow(nav, Topic.ACCOUNTS, Icons.Person, app.site.title + (who(app)?.let { " · $it" } ?: "")) }
-        item { TopicRow(nav, Topic.UPDATE, Icons.Download, "Version ${BuildConfig.VERSION_NAME}") }
+        item { TopicRow(nav, Topic.BACKUP, Icons.File, "Keep your bookmarks in a file") }
+        item { TopicRow(nav, Topic.UPDATE, Icons.Download, nav.updates.found?.let { "Version ${it.version} is available" } ?: "Version ${BuildConfig.VERSION_NAME}") }
     }
 }
 @Composable private fun TopicRow(nav: Nav, topic: Topic, icon: ImageVector, about: String) {
@@ -104,6 +112,7 @@ private val below @Composable get() = WindowInsets.navigationBars.asPaddingValue
             Text(topic.title, fontSize = 17.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
             Text(about, color = look.dim, fontSize = 14.sp, lineHeight = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        if (topic == Topic.UPDATE) UpdateDot(nav)
         Icon(Icons.Forward, null, Modifier.size(18.dp), look.dim)
     }
 }
@@ -114,10 +123,29 @@ private val below @Composable get() = WindowInsets.navigationBars.asPaddingValue
     val context = LocalContext.current
     val all = remember { phoneLooks(context) + LOOKS }
     LazyVerticalGrid(GridCells.Adaptive(150.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp, 0.dp, 20.dp, below), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item(span = { GridItemSpan(maxLineSpan) }) { Heading("Navigation") }
+        item { BarsTile("Floating dock", false) }
+        item { BarsTile("Frosted bars", true) }
         for ((title, looks) in listOf("Dark" to all.filter { !it.light }, "Light" to all.filter { it.light })) {
             item(span = { GridItemSpan(maxLineSpan) }) { Heading(title) }
             items(looks, key = { it.id }) { ThemeTile(it) }
         }
+    }
+}
+/** A small picture of the screen with that kind of navigation. */
+@Composable private fun BarsTile(name: String, bars: Boolean) {
+    val app = LocalApp.current; val look = LocalLook.current; val on = app.settings.bars == bars
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).border(if (on) 2.dp else 1.dp, if (on) look.accent else look.line, RoundedCornerShape(14.dp))
+        .clickable(role = Role.RadioButton) { app.update(app.settings.copy(bars = bars)) }.semantics { selected = on }.padding(13.dp, 12.dp), Arrangement.spacedBy(11.dp)) {
+        @Composable fun dots(gap: Dp) = Row(horizontalArrangement = Arrangement.spacedBy(gap)) { repeat(3) { Box(Modifier.size(6.dp).clip(CircleShape).background(look.text)) } }
+        Box(Modifier.fillMaxWidth().height(92.dp).clip(RoundedCornerShape(8.dp)).background(look.raise)) {
+            Box(Modifier.align(Alignment.Center).fillMaxHeight().fillMaxWidth(.62f).background(look.accent.copy(alpha = .35f)))
+            if (bars) {
+                Box(Modifier.fillMaxWidth().height(20.dp).background(look.bg.copy(alpha = .75f)), Alignment.BottomStart) { Box(Modifier.fillMaxWidth(.5f).height(2.dp).background(look.text)) }
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(20.dp).background(look.bg.copy(alpha = .75f)), Alignment.Center) { dots(26.dp) }
+            } else Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 7.dp).clip(CircleShape).background(look.bg).padding(9.dp, 6.dp)) { dots(8.dp) }
+        }
+        Text(name, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 /** A theme's own colors, on something like a post. */
@@ -157,7 +185,7 @@ private val below @Composable get() = WindowInsets.navigationBars.asPaddingValue
         }
         item {
             Heading("Recommendations")
-            Text(if (app.site.localHearts) "Based on the ${counted(app.favoriteCount, "favorite")} you have in this app." else if (app.me.id != null) "Based on ${counted(app.favoriteCount, "favorite")} from your ${app.site.title} account, updated daily." else "Log in under Accounts so your favorites can shape the feed.", color = look.dim)
+            Text((if (app.site.localHearts) "Based on the ${counted(app.favoriteCount, "favorite")} you have in this app." else if (app.me.id != null) "Based on ${counted(app.favoriteCount, "favorite")} from your ${app.site.title} account, updated daily." else "Log in under Accounts so your favorites can shape the feed.") + if (app.marks.isEmpty()) "" else " Your ${counted(app.marks.size, "bookmark")} here count${if (app.marks.size == 1) "s" else ""} twice as much as a favorite.", color = look.dim)
             @OptIn(ExperimentalLayoutApi::class) FlowRow(Modifier.padding(top = 12.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
                 if (app.site.localHearts || app.me.id != null) Pill("Update now") { app.restart(); nav.resetLists(); app.say("Reading your favorites again.") }
                 Pill("Forget feed history") { forgetting = true }
@@ -265,7 +293,7 @@ private fun counted(n: Int, word: String) = "%,d %s".format(n, if (n == 1) word 
                     }
                     if (here) Text("In use", color = look.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
-                if (site.localHearts) Text("No account needed. Your favorites here are saved in this app only, so uninstalling it deletes them.", Modifier.padding(top = 12.dp), look.dim, fontSize = 14.sp, lineHeight = 19.sp)
+                if (site.localHearts) Text("No account needed. Your favorites here are saved in this app only, so uninstalling it deletes them. Backup can keep them in a file.", Modifier.padding(top = 12.dp), look.dim, fontSize = 14.sp, lineHeight = 19.sp)
                 val needed = !site.localHearts && (loggedIn[site] != true || here && app.loginRefused)
                 if (!here || !site.localHearts) @OptIn(ExperimentalLayoutApi::class) FlowRow(Modifier.padding(top = 14.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
                     if (needed) Pill("Log in", solid = true) { if (!here) nav.onAdd(site) else if (site.needsLogin) nav.onLogin() else nav.logIn() }
@@ -286,16 +314,62 @@ private fun counted(n: Int, word: String) = "%,d %s".format(n, if (n == 1) word 
     }
 }
 
+// ---------------------------------------------------------------- backup
+
+@Composable private fun Backup() {
+    val app = LocalApp.current; val look = LocalLook.current; val context = LocalContext.current
+    var busy by remember { mutableStateOf(false) }
+    fun kept(k: Danfeed.Kept) = listOfNotNull(counted(k.marks, "bookmark").takeIf { k.marks > 0 }, counted(k.favorites, "favorite").takeIf { k.favorites > 0 }).joinToString(" and ")
+    fun run(failed: String, work: suspend () -> String) {
+        busy = true
+        app.scope.launch { app.say(try { work() } catch (e: CancellationException) { throw e } catch (e: Exception) { Log.w("danfeed", "backup: $e"); failed }); busy = false }
+    }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { to ->
+        if (to != null) run("The file couldn’t be saved.") { "Saved " + kept(app.backUp { context.contentResolver.openOutputStream(to, "wt") ?: throw java.io.IOException("no file") }) + "." }
+    }
+    val load = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { from ->
+        if (from != null) run("The file couldn’t be read.") {
+            val text = withContext(Dispatchers.IO) { (context.contentResolver.openInputStream(from) ?: throw java.io.IOException("no file")).use { it.readBytes().decodeToString() } }
+            val k = app.restore(text)
+            if (k == null) "That isn’t a backup from this app." else if (k.marks + k.favorites == 0) "Everything in that file is here already." else "Added " + kept(k) + "."
+        }
+    }
+    Scrolling {
+        item {
+            Heading("What only this app has")
+            Text("Your bookmarks on every site and your favorites on Safebooru are saved on this phone only. Uninstalling the app or changing phones loses them, unless you keep them in a file.", color = look.dim)
+            @OptIn(ExperimentalLayoutApi::class) FlowRow(Modifier.padding(top = 18.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
+                Pill("Save to a file", solid = true) { if (!busy) save.launch("booruscroll-backup.json") }
+                Pill("Load from a file") { if (!busy) load.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
+            }
+            Text("Loading adds what’s missing and removes nothing. The file shows what you bookmarked, but holds no logins or passwords. Favorites on other sites are on your account there, so they aren’t in it.", Modifier.padding(top = 18.dp), look.dim, fontSize = 14.sp, lineHeight = 19.sp)
+        }
+    }
+}
+
 // ---------------------------------------------------------------- update
 
 @Composable private fun Update(nav: Nav) {
-    val look = LocalLook.current
+    val look = LocalLook.current; val updates = nav.updates; val new = updates.found; val progress = updates.progress
+    LaunchedEffect(Unit) { updates.dismiss() } // the banner has nothing to add
     Scrolling {
+        if (new != null) item {
+            Heading("New version")
+            Text("${BuildConfig.NAME} ${new.version}", fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold)
+            if (new.notes.isNotEmpty()) Text(new.notes, Modifier.padding(top = 8.dp), lineHeight = 22.sp)
+            if (progress != null) {
+                Box(Modifier.padding(top = 20.dp).fillMaxWidth().height(6.dp).clip(CircleShape).background(look.line)) { Box(Modifier.fillMaxWidth(progress / 100f).fillMaxHeight().clip(CircleShape).background(look.accent)) }
+                Text("Downloading, $progress%", Modifier.padding(top = 8.dp), look.dim)
+            } else Pill("Update", Modifier.padding(top = 18.dp), solid = true) { updates.install() }
+            Text("${BuildConfig.NAME} closes to finish the update. Open it again afterwards.", Modifier.padding(top = 14.dp), look.dim)
+            updates.note?.let { Text(it, Modifier.padding(top = 10.dp)) }
+        }
         item {
             Heading("This version")
             Text("${BuildConfig.NAME} ${BuildConfig.VERSION_NAME}", fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold)
             Text("Build ${BuildConfig.VERSION_CODE}", Modifier.padding(top = 2.dp), look.dim)
-            Pill("Check for updates", Modifier.padding(top = 18.dp), solid = true) { nav.onCheckUpdates() }
+            if (progress == null) Pill("Check for updates", Modifier.padding(top = 18.dp), solid = new == null) { updates.check() }
+            if (new == null) updates.note?.let { Text(it, Modifier.padding(top = 12.dp)) }
             Text("${BuildConfig.NAME} also looks for a new version by itself when you open it, about twice a day. It always asks before installing.", Modifier.padding(top = 18.dp), look.dim)
         }
     }

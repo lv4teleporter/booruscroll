@@ -126,9 +126,11 @@ private fun icon(path: String, filled: Boolean = false, width: Float = 1.8f) = I
     .addPath(addPathNodes(path), fill = if (filled) SolidColor(Color.Black) else null, stroke = SolidColor(Color.Black), strokeLineWidth = width, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round).build()
 object Icons {
     private const val HEART = "M12 20.500C6 16 3 12.700 3 9a4.700 4.700 0 0 1 9-2.100A4.700 4.700 0 0 1 21 9c0 3.700-3 7-9 11.500Z"
+    private const val MARK = "M7 4h10a1 1 0 0 1 1 1v15l-6-4.200L6 20V5a1 1 0 0 1 1-1Z"
     private const val HOME = "M4 10.500L12 4l8 6.500V19a1 1 0 0 1-1 1h-4.500v-5.500h-5V20H5a1 1 0 0 1-1-1Z"
     private const val SEARCH = "M10.500 4a6.500 6.500 0 1 1 0 13 6.500 6.500 0 0 1 0-13ZM15.500 15.500L20 20"
     val Heart = icon(HEART); val HeartFilled = icon(HEART, true)
+    val Mark = icon(MARK); val MarkFilled = icon(MARK, true)
     val Home = icon(HOME); val HomeFilled = icon(HOME, true)
     val Search = icon(SEARCH); val SearchBold = icon(SEARCH, width = 2.7f)
     val Hide = icon("M4 4l16 16M9.900 5.200A9.600 9.600 0 0 1 12 5c5 0 8.500 4 10 7a15 15 0 0 1-3 4M6.500 6.500C4.300 8 2.800 10.200 2 12c1.500 3 5 7 10 7 1.700 0 3.200-.4 4.500-1.100M9.900 9.900a3 3 0 0 0 4.200 4.200")
@@ -147,6 +149,10 @@ object Icons {
     val Picture = icon("M5 4.500h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-13a1 1 0 0 1 1-1ZM4.500 17l4.500-5 4 4.500 2.500-2.500 4 4M15 9v.01")
     val Person = icon("M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8ZM4.500 20c.6-3.600 3.600-5.500 7.500-5.500s6.900 1.900 7.500 5.500")
     val Download = icon("M12 4v11M7 10.500l5 5 5-5M5 20h14")
+    val Share = icon("M17.500 3a2.500 2.500 0 1 1 0 5 2.500 2.500 0 0 1 0-5ZM6.500 9.500a2.500 2.500 0 1 1 0 5 2.500 2.500 0 0 1 0-5ZM17.500 16a2.500 2.500 0 1 1 0 5 2.500 2.500 0 0 1 0-5ZM8.700 10.800l6.600-3.900M8.700 13.200l6.600 3.900")
+    val Copy = icon("M9.500 8.500h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1ZM5.500 15.500a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1")
+    val More = icon("M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18ZM12 8v.01M12 12v.01M12 16v.01")
+    val File = icon("M7 3.500h6.500L19 9v10.500a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1ZM13.500 3.500V9H19")
     val Play = icon("M8 5.500v13l10.500-6.500Z", true)
 }
 
@@ -166,9 +172,9 @@ object Icons {
         Text(text, color = if (solid) look.bg else look.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
     }
 }
-@Composable fun IconButton(icon: ImageVector, label: String, modifier: Modifier = Modifier, tint: Color = LocalLook.current.dim, size: Dp = 44.dp, iconSize: Dp = 22.dp, onClick: () -> Unit) {
+@Composable fun IconButton(icon: ImageVector, label: String, modifier: Modifier = Modifier, tint: Color = LocalLook.current.dim, size: Dp = 44.dp, iconSize: Dp = 22.dp, circle: Boolean = true, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
-    Box(modifier.size(size).press(source).clip(CircleShape).clickable(source, androidx.compose.material3.ripple(), role = Role.Button, onClick = onClick), Alignment.Center) {
+    Box(modifier.size(size).press(source).clip(CircleShape).clickable(source, if (circle) androidx.compose.material3.ripple() else null, role = Role.Button, onClick = onClick), Alignment.Center) {
         Icon(icon, label, Modifier.size(iconSize), tint)
     }
 }

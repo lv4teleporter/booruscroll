@@ -4,6 +4,7 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -55,9 +56,12 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -83,6 +87,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
@@ -92,6 +97,7 @@ import app.danfeed.core.Suggestion
 import app.danfeed.core.Tag
 import app.danfeed.core.artistName
 import app.danfeed.core.pretty
+import app.danfeed.core.sourcePage
 import app.danfeed.data.ArtistLink
 import app.danfeed.data.Danfeed
 import coil3.compose.AsyncImage
@@ -102,17 +108,32 @@ import kotlinx.coroutines.launch
 
 private val statusBar @Composable get() = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 private val navBar @Composable get() = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-private val underDock @Composable get() = navBar + 92.dp
+private val underDock @Composable get() = navBar + if (LocalApp.current.settings.bars) 72.dp else 92.dp
 
 /** A header that follows the finger: it slides away while scrolling down and returns on the way up. */
 class Collapse {
     var height by mutableFloatStateOf(1f)
     var offset by mutableFloatStateOf(0f)
     val hidden get() = (-offset / height).coerceIn(0f, 1f)
+    var moved by mutableIntStateOf(0); private set // goes up with every scroll
+    var snaps = false // never stays halfway: the bars either show or don't
+    private var down = 0f // how far down it is at least
+    fun show() { moved++; down = 0f; offset = 0f }
     val connection = object : NestedScrollConnection {
         override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+            if (consumed.y == 0f) return Offset.Zero
+            moved++
+            down = (down - consumed.y).coerceIn(0f, 100_000f)
             offset = (offset + consumed.y).coerceIn(-height, 0f)
             return Offset.Zero
+        }
+        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+            if (snaps && offset < 0f && offset > -height) {
+                val now = moved
+                val to = if (hidden > .5f && down >= height) -height else 0f // at the very top, hiding would leave a gap
+                animate(offset, to, animationSpec = tween(160)) { at, _ -> if (moved == now) offset = at } // until the next touch
+            }
+            return Velocity.Zero
         }
     }
 }
@@ -121,13 +142,17 @@ class Collapse {
     val app = LocalApp.current; val look = LocalLook.current
     val collapses = remember { Section.entries.associateWith { Collapse() } }
     val top = nav.pages.lastOrNull()
+    val bars = app.settings.bars
+    LaunchedEffect(bars) { collapses.values.forEach { it.snaps = bars; it.show() } }
+    LaunchedEffect(nav.section) { if (bars) collapses.getValue(nav.section).show() }
+    val behind = rememberBehind(bars)
     Box(Modifier.fillMaxSize().background(look.bg)) {
         // The screens under the dock. An open page pushes them slightly to the left.
         Box(Modifier.fillMaxSize().graphicsLayer { nav.pages.firstOrNull()?.let { translationX = -size.width * .22f * (1 - it.slide.value) } }.drawWithContent {
             drawContent()
             nav.pages.firstOrNull()?.let { drawRect(Color.Black, alpha = .45f * (1 - it.slide.value)) }
         }) {
-            AnimatedContent(nav.section, transitionSpec = { fadeIn(tween(200)) + slideInVertically(tween(260, easing = Ease)) { it / 40 } togetherWith fadeOut(tween(90)) }, label = "section") { section ->
+            AnimatedContent(nav.section, Modifier.behindGlass(behind), transitionSpec = { fadeIn(tween(200)) + slideInVertically(tween(260, easing = Ease)) { it / 40 } togetherWith fadeOut(tween(90)) }, label = "section") { section ->
                 val active = top == null && section == nav.section
                 when (section) {
                     Section.HOME -> Home(nav, active, collapses.getValue(section))
@@ -135,7 +160,7 @@ class Collapse {
                     Section.FAVORITES -> Favorites(nav, active, collapses.getValue(section))
                 }
             }
-            Dock(nav, collapses.getValue(nav.section), Modifier.align(Alignment.BottomCenter))
+            Dock(nav, collapses.getValue(nav.section), behind, Modifier.align(Alignment.BottomCenter))
         }
         nav.pages.forEachIndexed { i, page ->
             key(page) {
@@ -144,6 +169,7 @@ class Collapse {
                     when (page) {
                         is Nav.TagPage -> TagPage(nav, page, active = page === top)
                         is Nav.SettingsPage -> SettingsPage(nav, page)
+                        is Nav.BookmarksPage -> BookmarksPage(nav, page, active = page === top)
                         is Nav.PostPage -> PostPage(nav, page, active = page === top)
                     }
                 }
@@ -163,6 +189,7 @@ class Collapse {
         Drawer(nav)
         nav.viewer?.let { key(it) { Viewer(nav, it) } }
         Toast(Modifier.align(Alignment.BottomCenter))
+        UpdateBanner(nav, Modifier.align(Alignment.TopCenter))
     }
 }
 
@@ -178,18 +205,16 @@ class Collapse {
 
 // ---------------------------------------------------------------- dock
 
-@Composable private fun Dock(nav: Nav, collapse: Collapse, modifier: Modifier) {
+/** The three places: a floating dock, or a bar of glass along the bottom. */
+@Composable private fun Dock(nav: Nav, collapse: Collapse, behind: GraphicsLayer?, modifier: Modifier) {
     val look = LocalLook.current; val app = LocalApp.current
-    val scope = rememberCoroutineScope()
     val at by animateFloatAsState(nav.section.ordinal.toFloat(), spring(.78f, 420f), label = "dock")
     // Pressed again, a button only goes back to the top, at once. Refreshing is for pulling down.
-    fun again(list: PostList) { collapse.offset = 0f; list.toTop() }
-    Row(modifier.padding(bottom = navBar + 14.dp).graphicsLayer { val s = 1 - .13f * collapse.hidden; scaleX = s; scaleY = s; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(.5f, 1f) }
-        .shadow(14.dp, CircleShape).clip(CircleShape).background(look.dock).border(1.dp, look.lit, CircleShape).padding(5.dp)
-        .drawBehind { val w = 68.dp.toPx(); drawRoundRect(look.lit, Offset(at * w, 0f), Size(w, size.height), CornerRadius(size.height / 2)) }) {
+    fun again(list: PostList) { collapse.show(); list.toTop() }
+    @Composable fun buttons(size: Dp, shape: @Composable () -> Modifier) {
         @Composable fun button(on: Boolean, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
             val source = remember { MutableInteractionSource() }
-            Box(Modifier.size(68.dp, 48.dp).clip(CircleShape).clickable(source, null, role = Role.Tab, onClick = onClick).press(source), Alignment.Center) { Icon(icon, label, Modifier.size(25.dp), look.text) }
+            Box(shape().clickable(source, null, role = Role.Tab, onClick = onClick).semantics { selected = on }.press(source), Alignment.Center) { Icon(icon, label, Modifier.size(size), look.text) }
         }
         val s = nav.section
         button(s == Section.HOME, if (s == Section.HOME) Icons.HomeFilled else Icons.Home, "Home") {
@@ -199,24 +224,37 @@ class Collapse {
         button(s == Section.SEARCH, if (s == Section.SEARCH) Icons.SearchBold else Icons.Search, "Search") {
             // Again: back to the top first, then to the search box.
             if (s != Section.SEARCH) nav.section = Section.SEARCH
-            else if (nav.terms.isEmpty() && nav.searchText.isEmpty() && nav.popular.state.firstVisibleItemIndex > 0) nav.popular.toTop()
+            else if (nav.terms.isEmpty() && nav.searchText.isEmpty() && nav.popular.state.firstVisibleItemIndex > 0) again(nav.popular)
             else nav.focusSearch++
         }
         button(s == Section.FAVORITES, if (s == Section.FAVORITES) Icons.HeartFilled else Icons.Heart, "Favorites") {
             if (s != Section.FAVORITES) nav.section = Section.FAVORITES else again(nav.favorites[nav.favoritesOrder])
         }
     }
+    if (app.settings.bars) Column(modifier.fillMaxWidth().graphicsLayer { translationY = size.height * collapse.hidden; alpha = 1 - collapse.hidden }
+        .glass(behind, look, { collapse.moved }, top = { (behind?.size?.height ?: 0) - it * (1 - collapse.hidden) }).clickable(remember { MutableInteractionSource() }, null) {}) {
+        HorizontalDivider(color = look.line)
+        Row(Modifier.fillMaxWidth().padding(bottom = navBar)) { buttons(27.dp) { Modifier.weight(1f).height(54.dp) } }
+    } else Row(modifier.padding(bottom = navBar + 14.dp).graphicsLayer { val s = 1 - .13f * collapse.hidden; scaleX = s; scaleY = s; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(.5f, 1f) }
+        .shadow(14.dp, CircleShape).clip(CircleShape).background(look.dock).border(1.dp, look.lit, CircleShape).padding(5.dp)
+        .drawBehind { val w = 68.dp.toPx(); drawRoundRect(look.lit, Offset(at * w, 0f), Size(w, size.height), CornerRadius(size.height / 2)) }) {
+        buttons(25.dp) { Modifier.size(68.dp, 48.dp).clip(CircleShape) }
+    }
 }
 
 // ---------------------------------------------------------------- headers and tabs
 
-/** Tabs whose underline follows the finger while swiping between pages. */
+/** Tabs whose underline follows the finger while swiping between pages. With glass bars it is as wide as the tab. */
 @Composable fun Tabs(names: List<String>, pager: PagerState, modifier: Modifier = Modifier, onAgain: () -> Unit = {}) {
-    val look = LocalLook.current
+    val look = LocalLook.current; val wide = LocalApp.current.settings.bars
     val scope = rememberCoroutineScope()
     val spots = remember { mutableStateMapOf<Int, Pair<Float, Float>>() } // each word's left edge and width
     Row(modifier.fillMaxWidth().height(48.dp).drawBehind {
         val p = (pager.currentPage + pager.currentPageOffsetFraction).coerceIn(0f, names.size - 1f)
+        if (wide) {
+            val w = size.width / names.size; val gap = 8.dp.toPx(); val h = 3.dp.toPx()
+            return@drawBehind drawRoundRect(look.text, Offset(p * w + gap, size.height - h), Size(w - 2 * gap, h), CornerRadius(h))
+        }
         val a = spots[p.toInt()] ?: return@drawBehind; val b = spots[(p.toInt() + 1).coerceAtMost(names.size - 1)] ?: a
         val f = p - p.toInt(); val h = 4.dp.toPx()
         drawRoundRect(look.accent, Offset(a.first + (b.first - a.first) * f, size.height - h), Size(a.second + (b.second - a.second) * f, h), CornerRadius(h))
@@ -226,18 +264,28 @@ class Collapse {
             Box(Modifier.weight(1f).fillMaxHeight().clickable { if (on) onAgain() else scope.launch { pager.animateScrollToPage(i, animationSpec = tween(320, easing = Ease)) } }
                 .semantics { role = Role.Tab; selected = on }.onGloballyPositioned { box -> spots[i]?.let { (_, w) -> spots[i] = box.positionInParent().x + (box.size.width - w) / 2 to w } ?: run { spots[i] = box.positionInParent().x + box.size.width / 2f to 0f } }, Alignment.Center) {
                 Text(name, Modifier.onSizeChanged { spots[i] = (spots[i]?.let { (x, w) -> x + (w - it.width) / 2 } ?: 0f) to it.width.toFloat() },
-                    if (on) look.text else look.dim, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium)
+                    if (on || wide) look.text else look.dim, fontWeight = if (on || wide) FontWeight.Bold else FontWeight.Medium)
             }
         }
     }
 }
 
-@Composable private fun Header(collapse: Collapse, content: @Composable ColumnScope.() -> Unit) {
+/** The part of the screen that slides away while scrolling down. [behind] is what its glass shows. */
+@Composable private fun Header(collapse: Collapse, behind: GraphicsLayer?, line: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     val look = LocalLook.current
-    Box(Modifier.fillMaxWidth().clipToBounds()) {
-        Column(Modifier.padding(top = statusBar).onSizeChanged { collapse.height = it.height.toFloat().coerceAtLeast(1f) }.graphicsLayer { translationY = collapse.offset }.background(look.glass).clickable(remember { MutableInteractionSource() }, null) {}) {
+    val bars = LocalApp.current.settings.bars
+    if (bars) Box(Modifier.fillMaxWidth().onSizeChanged { collapse.height = it.height.toFloat().coerceAtLeast(1f) }) {
+        // All of it leaves. The posts behind the clock are only darkened a little, so it stays readable.
+        Box(Modifier.fillMaxWidth().height(statusBar * 1.4f).background(Brush.verticalGradient(listOf(look.bg.copy(alpha = .9f), look.bg.copy(alpha = .6f), look.bg.copy(alpha = 0f)))))
+        Box(Modifier.matchParentSize().glass(behind, look, { collapse.moved }, height = { it + collapse.offset }))
+        Column(Modifier.graphicsLayer { translationY = collapse.offset }.clickable(remember { MutableInteractionSource() }, null) {}.padding(top = statusBar)) {
             content()
             HorizontalDivider(color = look.line)
+        }
+    } else Box(Modifier.fillMaxWidth().clipToBounds()) {
+        Column(Modifier.padding(top = statusBar).onSizeChanged { collapse.height = it.height.toFloat().coerceAtLeast(1f) }.graphicsLayer { translationY = collapse.offset }.background(look.glass).clickable(remember { MutableInteractionSource() }, null) {}) {
+            content()
+            if (line) HorizontalDivider(color = look.line)
         }
         Spacer(Modifier.fillMaxWidth().height(statusBar).background(look.glass))
     }
@@ -257,14 +305,15 @@ class Collapse {
 @Composable private fun Home(nav: Nav, active: Boolean, collapse: Collapse) {
     val app = LocalApp.current
     val pager = rememberPagerState(nav.homeTab) { 2 }
-    LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.collect { nav.homeTab = it; collapse.offset = 0f } }
+    LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.collect { nav.homeTab = it; collapse.show() } }
     val lists = listOf(nav.forYou, nav.following)
-    val top = statusBar + 49.dp
+    val bars = app.settings.bars; val behind = rememberBehind(bars)
+    val top = statusBar + if (bars) 99.dp else 49.dp
     // Following or muting someone elsewhere updates the Following tab.
     val chosen = app.followed
     LaunchedEffect(chosen) { if (nav.followedShown != null && nav.followedShown != chosen && !nav.pickingFollows) nav.following.reset(); nav.followedShown = chosen }
     Box(Modifier.fillMaxSize().nestedScroll(collapse.connection).opensDrawer(nav)) {
-        HorizontalPager(pager, Modifier.fillMaxSize(), beyondViewportPageCount = 1, key = { it }) { i ->
+        HorizontalPager(pager, Modifier.fillMaxSize().behindGlass(behind), beyondViewportPageCount = 1, key = { it }) { i ->
             val list = lists[i]
             if (i == 1 && (chosen.isEmpty() || nav.pickingFollows)) { FollowSomeone(nav, top); return@HorizontalPager }
             Refreshable(list, top, { nav.refreshHome(list) }) {
@@ -272,8 +321,11 @@ class Collapse {
                     empty = if (i == 0) "Nothing new right now. Allowing more ratings in Settings gives the feed more to choose from." else "Nothing from who you follow matches your ratings and blacklist.")
             }
         }
-        Header(collapse) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Header(collapse, behind) {
+            if (bars) {
+                Row(Modifier.fillMaxWidth().height(50.dp).padding(start = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) { SiteButton(nav) }
+                Tabs(listOf("For you", "Following"), pager) { nav.scrollHomeUp(collapse) }
+            } else Row(verticalAlignment = Alignment.CenterVertically) {
                 SiteButton(nav, Modifier.padding(start = 8.dp))
                 Tabs(listOf("For you", "Following"), pager, Modifier.weight(1f).padding(end = 52.dp)) { nav.scrollHomeUp(collapse) } // the names stay in the middle
             }
@@ -323,19 +375,41 @@ class Collapse {
         }
     }
     val pager = rememberPagerState(nav.favoritesOrder) { 2 }
-    LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.collect { nav.favoritesOrder = it; collapse.offset = 0f } }
-    val top = statusBar + 49.dp + 50.dp
+    LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.collect { nav.favoritesOrder = it; collapse.show() } }
+    val top = statusBar + 49.dp + 50.dp; val behind = rememberBehind(app.settings.bars)
     Box(Modifier.fillMaxSize().nestedScroll(collapse.connection).opensDrawer(nav)) {
         if (app.me.id == null && app.me.name.isNotEmpty() && !app.site.localHearts) Column(Modifier.fillMaxSize().padding(32.dp), Arrangement.spacedBy(16.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
             Text("Log in to ${app.site.title} to see your favorites here.", color = look.dim, textAlign = TextAlign.Center)
             Pill("Log in", solid = true) { nav.logIn() }
-        } else HorizontalPager(pager, Modifier.fillMaxSize(), key = { it }) { i ->
+        } else HorizontalPager(pager, Modifier.fillMaxSize().behindGlass(behind), key = { it }) { i ->
             val list = nav.favorites[i]
             Refreshable(list, top, { list.refresh() }) { PostColumn(list, active && pager.settledPage == i, padding = PaddingValues(top = top, bottom = underDock), empty = if (app.site.localHearts && app.favoriteCount == 0) "Tap the heart on a post to keep it here. Your ${app.site.title} favorites are saved in the app." else "None of your favorites match your ratings and blacklist.") }
         }
-        Header(collapse) {
+        Header(collapse, behind) {
             Row(Modifier.height(50.dp).padding(start = 8.dp, top = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { SiteButton(nav); Text("Favorites", fontSize = 25.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold) }
-            Tabs(listOf("Recent", "Top"), pager) { collapse.offset = 0f; nav.favorites[pager.currentPage].toTop() }
+            Tabs(listOf("Recent", "Top"), pager) { collapse.show(); nav.favorites[pager.currentPage].toTop() }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- bookmarks, from the drawer
+
+@Composable private fun BookmarksPage(nav: Nav, page: Nav.BookmarksPage, active: Boolean) {
+    val app = LocalApp.current; val look = LocalLook.current; val list = nav.bookmarks
+    val settled = page.slide.value == 0f || list.entries.isNotEmpty()
+    // The empty pointerInput keeps taps from reaching the page underneath.
+    Column(Modifier.fillMaxSize().background(look.bg).pointerInput(Unit) {}) {
+        Row(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(horizontal = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            IconButton(Icons.Back, "Back", tint = look.text) { nav.closePage() }
+            Column(Modifier.weight(1f).clickable(remember { MutableInteractionSource() }, null, onClickLabel = "To the top") { list.toTop() }) {
+                Text("Bookmarks", fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold)
+                Text((if (app.marks.isEmpty()) "" else "%,d on ".format(app.marks.size)) + app.site.title, color = look.dim, fontSize = 13.sp, lineHeight = 17.sp)
+            }
+        }
+        HorizontalDivider(color = look.line)
+        Refreshable(list, 0.dp, { list.refresh() }) {
+            PostColumn(list, active && settled, padding = PaddingValues(bottom = navBar + 24.dp),
+                empty = if (app.marks.isEmpty()) "Tap the bookmark on a post to keep it here. Only you can see these, and they’re saved in this app." else "None of your bookmarks match your ratings and blacklist.")
         }
     }
 }
@@ -353,7 +427,7 @@ class Collapse {
     LaunchedEffect(nav.terms, done) { if (done || (nav.terms.isNotEmpty() && nav.searchText.isEmpty())) { keyboard?.hide(); manager.clearFocus(true) } }
     LaunchedEffect(Unit) { app.warmTags(); try { app.start() } catch (_: Exception) {} }
     var seenFocus by remember { mutableIntStateOf(nav.focusSearch) }
-    LaunchedEffect(nav.focusSearch) { if (seenFocus != nav.focusSearch) { seenFocus = nav.focusSearch; collapse.offset = 0f; focus.requestFocus() } }
+    LaunchedEffect(nav.focusSearch) { if (seenFocus != nav.focusSearch) { seenFocus = nav.focusSearch; collapse.show(); focus.requestFocus() } }
 
     val text = nav.searchText
     var found by remember { mutableStateOf<List<Suggestion>?>(null) }
@@ -387,21 +461,19 @@ class Collapse {
 
     var barHeight by remember { mutableIntStateOf(0) }
     val top = with(LocalDensity.current) { barHeight.toDp() }
-    Box(Modifier.fillMaxSize().imePadding()) {
-        when {
+    // With glass bars the search box slides away like the other headers; otherwise it stays on screen.
+    val bars = app.settings.bars; val behind = rememberBehind(bars)
+    LaunchedEffect(text.isBlank(), nav.terms, typing) { collapse.show() }
+    val pager = if (nav.terms.isEmpty()) null else key(nav.shownResults.size) { rememberPagerState(nav.searchOrder) { nav.shownResults.size } }
+    if (pager != null) LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.collect { nav.searchOrder = it; collapse.show() } }
+    Box(Modifier.fillMaxSize().imePadding().then(if (bars) Modifier.nestedScroll(collapse.connection) else Modifier)) {
+        Box(Modifier.fillMaxSize().behindGlass(behind)) { when {
             text.isNotBlank() -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = top, bottom = underDock)) {
                 items(found ?: emptyList(), key = { it.tag.name }) { s -> SuggestionRow(s, Modifier.animateItem(), { choose(s, false) }, { choose(s, true) }) }
                 if (found?.isEmpty() == true) item { Text("No tags match that.", Modifier.fillMaxWidth().padding(32.dp), look.dim, textAlign = TextAlign.Center) }
             }
-            nav.terms.isNotEmpty() -> {
-                val lists = nav.shownResults
-                val pager = key(lists.size) { rememberPagerState(nav.searchOrder) { lists.size } }
-                LaunchedEffect(pager) { snapshotFlow { pager.settledPage }.collect { nav.searchOrder = it } }
-                Column(Modifier.padding(top = top)) {
-                    Tabs(nav.resultTabs, pager)
-                    HorizontalDivider(color = look.line)
-                    HorizontalPager(pager, Modifier.fillMaxSize(), key = { it }) { i -> PostColumn(lists[i], active && pager.settledPage == i, padding = PaddingValues(bottom = underDock), empty = "No posts match. Try fewer tags, or allow more ratings in Settings.") }
-                }
+            pager != null -> { val lists = nav.shownResults
+                HorizontalPager(pager, Modifier.fillMaxSize(), key = { it }) { i -> PostColumn(lists[i], active && pager.settledPage == i, padding = PaddingValues(top = top, bottom = underDock), empty = "No posts match. Try fewer tags, or allow more ratings in Settings.") }
             }
             else -> {
                 LaunchedEffect(app.trends.isEmpty(), app.settings.ratings) { try { app.findTrends() } catch (_: java.io.IOException) {} } // the posts below report the problem
@@ -420,8 +492,9 @@ class Collapse {
                 }
             }
         }
-        // The search box stays on screen.
-        Column(Modifier.fillMaxWidth().onSizeChanged { barHeight = it.height }.background(look.glass).statusBarsPadding().padding(14.dp, 10.dp)) {
+        } // the posts, behind the glass
+        val tabs = pager != null && text.isBlank()
+        Box(Modifier.onSizeChanged { barHeight = it.height }) { Header(collapse, behind, line = tabs) { Column(Modifier.fillMaxWidth().padding(start = 14.dp, top = 10.dp, end = 14.dp, bottom = if (tabs) 0.dp else 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) { if (!typing) SiteButton(nav, Modifier.padding(end = 6.dp).offset(x = (-6).dp))
             Row(Modifier.weight(1f).height(46.dp).clip(CircleShape).background(look.raise).padding(start = 16.dp, end = 4.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 Icon(Icons.Search, null, Modifier.size(20.dp), look.dim)
@@ -435,6 +508,8 @@ class Collapse {
                 for (t in nav.terms) Text(pretty(t) + "  ×", Modifier.clip(CircleShape).background(look.lit).clickable(onClickLabel = "Remove") { nav.search(nav.terms - t) }.padding(14.dp, 7.dp), fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
         }
+        if (tabs && pager != null) Tabs(nav.resultTabs, pager, Modifier.padding(top = 6.dp)) { collapse.show(); nav.shownResults[pager.currentPage].toTop() }
+        } }
     }
 }
 /** A single tag has a page of its own, with "For you". Searches are for everything else. */
@@ -509,6 +584,12 @@ private suspend fun exactTag(app: Danfeed, name: String): Suggestion? {
                         " · ${post.width} × ${post.height}", Modifier.padding(top = 12.dp), look.dim)
                     val rating = when (post.rating) { "g" -> "General"; "s" -> "Sensitive"; "q" -> "Questionable"; else -> "Explicit" }
                     Text("Score ${post.score} · $rating", Modifier.padding(top = 2.dp, bottom = 10.dp), look.dim)
+                    if (post.source.isNotBlank()) { val page = sourcePage(post.source); val web = page.startsWith("http")
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).then(if (web) Modifier.clickable(onClickLabel = "Open the source") { nav.openUrl(page) } else Modifier).padding(bottom = 10.dp, top = 2.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                            Icon(Icons.Link, "Source", Modifier.size(17.dp), look.dim)
+                            Text(if (web) page.substringAfter("://").removePrefix("www.") else page, color = if (web) look.accent else look.dim, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
+                    }
                 }
                 HorizontalDivider(color = look.line)
                 Actions(entry, Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp), big = true)

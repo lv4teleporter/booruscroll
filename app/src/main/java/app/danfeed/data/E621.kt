@@ -36,6 +36,7 @@ class E621(scope: CoroutineScope) : Booru {
         }
         return out
     }
+    override suspend fun favoriteTotal(user: Int): Int? = api.one("/users/me").let { if (it.optInt("id") != user || it.isNull("favorite_count")) null else it.optInt("favorite_count") }
     override suspend fun tagCounts(names: List<String>, rough: Boolean, quiet: Boolean): Map<String, Int> {
         val out = HashMap<String, Int>()
         for (part in names.filter { ',' !in it }.take(if (rough) 450 else 150).chunked(150))

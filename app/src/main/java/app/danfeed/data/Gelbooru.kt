@@ -159,6 +159,9 @@ class Gelbooru(private val site: Site, scope: CoroutineScope, private val saved:
         return out
     }
 
+    override suspend fun favoriteTotal(user: Int): Int? =
+        (get("s" to "post", "tags" to "fav:$user", "limit" to 1, quiet = true, rush = false) as? JSONObject)?.optJSONObject("@attributes")?.let { if (it.has("count")) it.optInt("count") else null }
+
     // ------------------------------------------------------------ tags: a post's come without saying which is the artist
 
     private val kinds = ConcurrentHashMap<String, Int>().apply { saved.obj("tagKinds")?.let { o -> for (k in o.keys()) put(k, o.optInt(k)) } }

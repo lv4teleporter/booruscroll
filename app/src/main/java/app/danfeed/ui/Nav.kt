@@ -24,7 +24,7 @@ enum class Section { HOME, SEARCH, FAVORITES }
 enum class TagKind(val label: String) { ARTIST("Artist"), CHARACTER("Character"), SERIES("Series"), SPECIES("Species"), GENERAL("Tag") }
 
 /** Where the reader is. It outlives the screens, so coming back finds everything in place. */
-class Nav(val app: Danfeed, private val activity: () -> Activity?) {
+class Nav(val app: Danfeed, val updates: app.danfeed.Updates, private val activity: () -> Activity?) {
     var section by mutableStateOf(Section.HOME)
     var drawer by mutableStateOf(false)
     var homeTab by mutableStateOf(0)
@@ -32,7 +32,7 @@ class Nav(val app: Danfeed, private val activity: () -> Activity?) {
     var pickingFollows by mutableStateOf(false) // the suggestions stay up while choosing
     var followedShown: List<String>? = null
     fun refreshHome(list: PostList) = list.refresh { if (list === forYou) app.freshen() }
-    fun scrollHomeUp(collapse: Collapse) { collapse.offset = 0f; (if (homeTab == 0) forYou else following).toTop() }
+    fun scrollHomeUp(collapse: Collapse) { collapse.show(); (if (homeTab == 0) forYou else following).toTop() }
 
     // ---- pages that slide in over the rest, stacked: one post, or everything with some tag
     sealed class Page { val slide = Animatable(1f) } // 0 = in place, 1 = off to the right
@@ -52,7 +52,13 @@ class Nav(val app: Danfeed, private val activity: () -> Activity?) {
         private val before = now()
         val changedPosts get() = now() != before
     }
+    class BookmarksPage : Page()
     val pages = mutableStateListOf<Page>()
+    fun openBookmarks() {
+        if (pages.lastOrNull() is BookmarksPage) return
+        if (app.marksChanged) { app.marksChanged = false; bookmarks.reset() }
+        open(BookmarksPage())
+    }
     fun openSettings(topic: Topic? = null) {
         if ((pages.lastOrNull() as? SettingsPage)?.let { it.topic == topic } == true) return
         app.warmTags()
@@ -90,6 +96,17 @@ class Nav(val app: Danfeed, private val activity: () -> Activity?) {
     val following = PostList(app) { first -> app.start(); if (app.followed.isEmpty()) emptyList() else app.nextFollowing(first) }
     val favorites = listOf<() -> String>({ "ordfav:${app.me.name}" }, { "fav:${app.me.name} order:score" }).map { pages(it, favorites = true) }
     var favoritesOrder by mutableStateOf(0)
+    private var marksLeft = emptyList<Int>() // the ones the list below hasn't reached yet
+    val bookmarks = PostList(app) { first ->
+        app.start() // for the blacklist
+        if (first) marksLeft = app.marks.toList()
+        var out = emptyList<Item>()
+        while (out.isEmpty() && marksLeft.isNotEmpty()) {
+            out = app.marked(marksLeft.take(20)).filter(app::allowedOnPage).map(app::pageItem)
+            marksLeft = marksLeft.drop(20)
+        }
+        out
+    }
 
     val popular = pages({ app.site.popularToday }, allowed = app::allowedInFeed)
     var terms by mutableStateOf(emptyList<String>())
@@ -139,7 +156,7 @@ class Nav(val app: Danfeed, private val activity: () -> Activity?) {
     }
     fun resetLists() {
         app.forgetTrends()
-        (listOf(forYou, following, popular) + favorites + results + pages.filterIsInstance<TagPage>().flatMap { it.lists }).forEach { it.reset() }
+        (listOf(forYou, following, popular, bookmarks) + favorites + results + pages.filterIsInstance<TagPage>().flatMap { it.lists }).forEach { it.reset() }
     }
 
     fun openUrl(url: String, login: Boolean = false) {
@@ -147,7 +164,6 @@ class Nav(val app: Danfeed, private val activity: () -> Activity?) {
         val uri = Uri.parse(url)
         if (Links.isBooru(uri)) from.startActivity(Intent(from, BrowserActivity::class.java).setData(uri).putExtra("login", login)) else Links.openOutside(from, uri)
     }
-    var onCheckUpdates: () -> Unit = {}
     var onSwitch: (Site) -> Unit = {}
     /** Sets up a site that is new here, or that nobody is logged in to. */
     var onAdd: (Site) -> Unit = {}

@@ -24,6 +24,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -40,7 +41,10 @@ import org.json.JSONObject
 data class Settings(
     val ratings: Set<String> = setOf("g", "s"), val preferNsfw: Boolean = false, val autoplay: Boolean = true,
     val avatars: Boolean = true, val theme: String = "gray",
+    val bars: Boolean = false, // bars of frosted glass instead of the floating dock
 )
+
+private const val BACKUP = "booruscrollBackup" // marks a backup file as one
 
 /** Who is logged in, and what that allows. tagLimit is how many tags one search may have. */
 data class Me(val id: Int? = null, val name: String = "", val tagLimit: Int = 2, val blacklistText: String = "") {
@@ -70,6 +74,10 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
     var me by mutableStateOf(Me()); private set
     var status by mutableStateOf("Finding posts…"); private set
     var favoriteCount by mutableStateOf(0); private set // how many favorites the taste profile is based on
+    private var totalOnSite by mutableStateOf(saved.raw("favTotal")?.toIntOrNull())
+    /** How many favorites there are in all, also the ones the taste profile leaves out; null while that isn't known. */
+    val favoriteTotal get() = if (site.localHearts) favoriteCount else totalOnSite
+    private fun countFavorites(n: Int?) { totalOnSite = n; if (n == null) saved.delete("favTotal") else saved.put("favTotal", "$n") }
     var message by mutableStateOf<Message?>(null)
     class Message(val text: String)
     fun say(text: String) { scope.launch { message = Message(text) } }
@@ -80,12 +88,12 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
     private fun readSettings(): Settings {
         val o = shared.obj("settings") ?: return Settings()
         return Settings(o.optJSONArray("ratings")?.strings()?.toSet()?.takeIf { it.isNotEmpty() } ?: setOf("g", "s"), o.optBoolean("preferNsfw"),
-            o.optBoolean("autoplay", true), o.optBoolean("avatars", true), o.optString("theme", "gray"))
+            o.optBoolean("autoplay", true), o.optBoolean("avatars", true), o.optString("theme", "gray"), o.optBoolean("bars"))
     }
     fun update(new: Settings) {
         settings = new
         shared.put("settings", JSONObject().put("ratings", JSONArray(new.ratings.toList())).put("preferNsfw", new.preferNsfw)
-            .put("autoplay", new.autoplay).put("avatars", new.avatars).put("theme", new.theme).toString())
+            .put("autoplay", new.autoplay).put("avatars", new.avatars).put("theme", new.theme).put("bars", new.bars).toString())
     }
 
     // ------------------------------------------------------------ taste
@@ -120,8 +128,7 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
     }
 
     private fun rebuildTaste() {
-        val known = docs.mapTo(HashSet()) { it.id }
-        taste = buildTaste(docs.mapIndexed { i, d -> Signal(d, 0.3 + 0.7 * 0.5.pow(i / 200.0)) } + likes.filter { it.doc.id !in known }, dislikes, tagCounts)
+        taste = buildTaste(signals(docs, markDocs, likes), dislikes, markCounts + tagCounts)
     }
     /** Learns from a like or dislike a moment later, so the tap itself stays instant. */
     private fun signalsChanged() {
@@ -175,6 +182,7 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
      */
     private suspend fun load() {
         status = "Finding posts…"
+        readMarks()
         val known = savedMe()
         me = known ?: fetchMe().also(::saveMe)
         val id = me.id
@@ -204,6 +212,12 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
                     saveProfile(id, docs, counts, System.currentTimeMillis())
                 }
             } catch (e: java.io.IOException) { Log.w("danfeed", "refreshing the account failed: ${e.message}") } // next time, then
+        }
+        scope.launch {
+            while (dealt == 0 && lastError == null) delay(200)
+            val user = me.id
+            if (user != null) try { booru.favoriteTotal(user)?.let { if (generation == current) countFavorites(it) } } catch (e: java.io.IOException) { Log.w("danfeed", "counting favorites failed: ${e.message}") } // the last known one stays
+            learnMarks()
         }
         scope.launch { drainLikes() }
     }
@@ -242,7 +256,7 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
     var onAccountChanged: () -> Unit = {}
     /** After logging in or asking for a fresh taste profile: start over. */
     fun restart() {
-        saved.delete("profile"); saved.delete("me")
+        saved.delete("profile"); saved.delete("me"); countFavorites(null)
         booru.forgetSession()
         starting = null
         votes.clear(); hydrated.clear(); neighbors = emptyList(); peopleRun = null
@@ -268,7 +282,7 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
     /** Logs out, for good once this returns. Call it after [close], away from the screen; a new [Danfeed] goes on from there. */
     fun forgetLogin() {
         Http.forgetLogin(site)
-        for (key in listOf("me", "profile", "key", "keyRefused", "likeQueue")) saved.delete(key)
+        for (key in listOf("me", "profile", "key", "keyRefused", "likeQueue", "favTotal")) saved.delete(key)
         if (!site.localHearts) rememberWho("Not logged in")
         saved.flush(); shared.flush()
     }
@@ -277,7 +291,7 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
     fun rememberWho(text: String) = shared.put("app:who:${site.id}", text)
     fun whoOn(other: Site) = shared.raw("app:who:${other.id}") ?: shared.obj("me")?.takeIf { other == Site.DANBOORU }?.let { if (it.optInt("id") > 0) pretty(it.optString("name")) else "Not logged in" } ?: ""
     /** Nothing is known here yet that could shape a feed. */
-    val isBlank get() = !hasAccount && follows.isEmpty() && followTags.isEmpty() && hearts.isEmpty() && saved.raw("introduced") == null
+    val isBlank get() = !hasAccount && follows.isEmpty() && followTags.isEmpty() && hearts.isEmpty() && marks.isEmpty() && saved.raw("introduced") == null
     fun introduced() = saved.put("introduced", "1")
     val hasAccount get() = (saved.obj("me")?.optInt("id") ?: 0) > 0 && !booru.refused
     suspend fun lookForLogin(): Boolean = try {
@@ -371,6 +385,115 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
         }
     }
 
+    // ------------------------------------------------------------ bookmarks
+
+    // On every site they are kept in the app, the way favorites are where there is no account.
+    var marks by mutableStateOf(saved.list("marks").let { a -> List(a.length()) { a.getInt(it) }.toSet() }); private set // newest first
+    var marksChanged = false
+    @Volatile private var markDocs = emptyList<Doc>()
+    /** How many posts the tags of bookmarks have, so common ones don't look special. The profile only knows the tags of favorites. */
+    @Volatile private var markCounts = saved.obj("markCounts")?.let { o -> o.keys().asSequence().associateWith { o.optInt(it) } } ?: emptyMap()
+    fun isMarked(post: Post) = post.id in marks
+    fun toggleMark(post: Post) {
+        val on = post.id !in marks
+        marks = if (on) setOf(post.id) + marks else marks - post.id
+        if (on) saved.put("mark:${post.id}", post.toJson().toString()) else saved.delete("mark:${post.id}")
+        saved.put("marks", JSONArray(marks.toList()).toString())
+        marksChanged = true
+        markDocs = (if (on) listOf(post.doc) else emptyList()) + markDocs.filter { it.id != post.id }
+        signalsChanged()
+        if (on) scope.launch { learnMarks() }
+    }
+    /** The posts whose files are being downloaded. */
+    var downloading by mutableStateOf(emptySet<Int>()); private set
+    fun download(post: Post) {
+        if (post.id in downloading) return
+        downloading += post.id
+        scope.launch {
+            val video = post.videoUrl != null
+            try {
+                // One that has begun is finished, also when the reader switches to another site.
+                val new = withContext(NonCancellable + Dispatchers.IO) { Downloads.save(context, site, post) }
+                say(if (new) "${if (video) "Video" else "Picture"} saved to your Downloads." else "This one is already in your Downloads.")
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                say("Couldn’t download it: ${e.message ?: "something went wrong"}.")
+            } finally { downloading -= post.id }
+        }
+    }
+    /** The bookmarked posts with these numbers. */
+    suspend fun marked(ids: List<Int>): List<Post> = withContext(Dispatchers.IO) { ids.mapNotNull { saved.obj("mark:$it")?.let(::toSavedPost) } }
+    private suspend fun readMarks() {
+        val found = marked(marks.take(300)).associateBy { it.id }
+        withContext(Dispatchers.Main) { val now = markDocs.associateBy { it.id }; markDocs = marks.mapNotNull { found[it]?.doc ?: now[it] } }
+    }
+    private suspend fun learnMarks() {
+        val often = HashMap<String, Int>()
+        for (d in markDocs) d.eachTag { t, _ -> if (t !in tagCounts && t !in markCounts && ',' !in t) often.merge(t, 1, Int::plus) }
+        val names = often.entries.sortedByDescending { it.value }.take(400).map { it.key }
+        if (names.isEmpty()) return
+        try {
+            val counts = booru.tagCounts(names, rough = true, quiet = true)
+            markCounts = markCounts + names.associateWith { counts[it] ?: 1000 } // unknown ones are rare
+            saved.put("markCounts", JSONObject(markCounts).toString())
+            withContext(engine) { rebuildTaste() }
+        } catch (e: java.io.IOException) { Log.w("danfeed", "counting tags failed: ${e.message}") } // at the next start, then
+    }
+
+    // ------------------------------------------------------------ backup
+
+    /** Another site's memory, or this one's. */
+    private fun <T> memoryOf(other: Site, use: (Saved) -> T): T = when (other) {
+        site -> use(saved); Site.DANBOORU -> use(shared)
+        else -> Saved(context, other.database).let { try { use(it) } finally { it.close() } }
+    }
+    class Kept(val marks: Int, val favorites: Int)
+    /** Everything that exists in this app only, for a file: the bookmarks of all sites, and favorites where there is no account. */
+    suspend fun backUp(out: () -> java.io.OutputStream): Kept = withContext(Dispatchers.IO) {
+        var marks = 0; var favorites = 0
+        val sites = JSONObject()
+        for (s in Site.entries) if (s == site || context.getDatabasePath(s.database).exists()) memoryOf(s) { memory ->
+            fun posts(list: String, one: String) = JSONArray().also { a -> memory.list(list).let { ids -> for (i in 0 until ids.length()) memory.obj(one + ids.getInt(i))?.let(a::put) } }
+            val mine = posts("marks", "mark:"); val hearts = if (s.localHearts) posts("hearts", "heart:") else JSONArray()
+            marks += mine.length(); favorites += hearts.length()
+            if (mine.length() + hearts.length() > 0) sites.put(s.id, JSONObject().put("bookmarks", mine).put("favorites", hearts))
+        }
+        val text = JSONObject().put(BACKUP, 1).put("sites", sites).toString()
+        out().use { it.write(text.toByteArray()) }
+        Kept(marks, favorites)
+    }
+    /** Adds what is in such a file to what is here already, and returns how many of them are new; null if it isn't one. */
+    suspend fun restore(text: String): Kept? {
+        var newMarks = 0; var newFavorites = 0
+        val sites = try { JSONObject(text).takeIf { it.has(BACKUP) }?.getJSONObject("sites") } catch (e: org.json.JSONException) { null } ?: return null
+        withContext(Dispatchers.IO) {
+            for (s in Site.entries) sites.optJSONObject(s.id)?.let { from -> memoryOf(s) { memory ->
+                val values = HashMap<String, String>()
+                fun add(name: String, list: String, one: String): Int {
+                    val here = memory.list(list).let { a -> List(a.length()) { a.getInt(it) } }.toSet()
+                    val new = (from.optJSONArray(name) ?: JSONArray()).objects().mapNotNull(::toSavedPost).filter { it.id !in here && it.fileUrl?.startsWith("http") == true }.distinctBy { it.id }
+                    for (p in new) values[one + p.id] = p.toJson().toString()
+                    if (new.isNotEmpty()) values[list] = JSONArray(here.toList() + new.map { it.id }).toString()
+                    return new.size
+                }
+                newMarks += add("bookmarks", "marks", "mark:")
+                if (s.localHearts) newFavorites += add("favorites", "hearts", "heart:")
+                memory.flush(); memory.putAll(values)
+            } }
+        }
+        // What is on the screen now, and the taste. The feed itself stays as it is.
+        marks = saved.list("marks").let { a -> List(a.length()) { a.getInt(it) } }.toSet(); marksChanged = true
+        readMarks()
+        if (site.localHearts && newFavorites > 0) {
+            hearts = saved.list("hearts").let { a -> List(a.length()) { a.getInt(it) } }; favoriteCount = hearts.size
+            baseLiked.clear(); favoritesChanged = true
+            docs = withContext(Dispatchers.IO) { hearts.take(600).mapNotNull { heart(it)?.doc } }
+        }
+        withContext(engine) { rebuildTaste() }
+        scope.launch { learnMarks() }
+        return Kept(newMarks, newFavorites)
+    }
+
     /** Returns false if nobody is logged in. */
     fun toggleLike(post: Post): Boolean {
         if (site.localHearts) {
@@ -386,6 +509,7 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
         liked[post.id] = on
         favoritesChanged = true
         if (on) addLike(post.doc, 1.0) else removeLike(post.id)
+        totalOnSite?.let { countFavorites((it + if (on) 1 else -1).coerceAtLeast(0)) }
         likeQueue.remove(post.id); likeQueue[post.id] = on
         saveQueue()
         scope.launch { drainLikes() }
@@ -414,6 +538,7 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
                 if (status >= 400) {
                     liked[id] = !on
                     if (on) removeLike(id)
+                    totalOnSite?.let { countFavorites((it + if (on) -1 else 1).coerceAtLeast(0)) }
                     say(if (status == 403 || status == 401) if (booru.refused) "Log in to ${site.title} again in Settings to favorite posts." else "${site.title} refused that favorite. Are you logged in?" else "That favorite didn’t save (error $status).")
                 }
                 delay(1100)
@@ -471,7 +596,7 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
     private suspend fun admit(found: List<Post>, source: String, similar: Map<Int, Double>? = null, reason: (Post) -> String) {
         if (dealt == 0 && PREVIEW) Log.i("danfeed", "arrived|$source|found ${found.size}|${android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime()}")
         val fresh = found.filter { allowed(it) && it.id !in shown && it.id !in offered && it.id !in seen && it.family !in seen && it.family !in families }
-        val known = docs.mapTo(HashSet()) { it.id }
+        val known = docs.mapTo(HashSet(marks)) { it.id }
         var posts = when (source) {
             "artist" -> spread(fresh, 2, 3, 30)
             "tags", "people" -> spread(fresh, 2, 3, 60)
@@ -530,9 +655,12 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
     private fun leads(n: Int): List<Pair<String, Doc>> {
         val from = likes.filter { it.w == 1.0 }.map { it.doc } + docs
         val out = LinkedHashMap<String, Doc>()
-        if (from.isNotEmpty()) for (tries in 0 until n * 4) {
+        // Bookmarks are few next to the favorites, so they get a share of their own that grows with them, up to half.
+        val marked = markDocs; val share = if (from.isEmpty()) 1.0 else min(.5, 2.0 * marked.size / (2 * marked.size + min(from.size, 60)))
+        if (from.isNotEmpty() || marked.isNotEmpty()) for (tries in 0 until n * 4) {
             if (out.size == n) break
-            val doc = from[(Random.nextDouble().pow(1.3) * from.size).toInt()]
+            val some = if (marked.isNotEmpty() && Random.nextDouble() < share) marked else from
+            val doc = some[(Random.nextDouble().pow(1.3) * some.size).toInt()]
             var lead: String? = null; var best = 0.0
             doc.eachTag { t, _ -> val w = (taste.weights[t] ?: 0.0) * (0.4 + Random.nextDouble()); if (w > best && t !in recentLeads && t !in out && t !in mutes) { best = w; lead = t } }
             lead?.let { out[it] = doc }
@@ -651,7 +779,7 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
             lastError = e
         }
     }
-    val isPersonal get() = docs.isNotEmpty() || likes.isNotEmpty() || follows.isNotEmpty() || followTags.isNotEmpty()
+    val isPersonal get() = docs.isNotEmpty() || marks.isNotEmpty() || likes.isNotEmpty() || follows.isNotEmpty() || followTags.isNotEmpty()
     private suspend fun refill(first: Boolean) = coroutineScope {
         val personal = isPersonal
         val jobs = ArrayList<suspend () -> Unit>()
@@ -795,7 +923,7 @@ class Danfeed(private val context: Context, val site: Site, private val shared: 
         }
         /** Returns how many posts the search itself had. */
         private fun add(posts: List<Post>, source: String, reason: (Post) -> String?): Int {
-            val known = docs.mapTo(HashSet()) { it.id }
+            val known = docs.mapTo(HashSet(marks)) { it.id }
             for (p in posts) {
                 if (p.family in taken || p.id in known || !isAllowed(p, ratings, mutes - own, me.blacklist)) continue
                 val item = found.getOrPut(p.id) { Item(p, Random.nextDouble() * 0.4) }

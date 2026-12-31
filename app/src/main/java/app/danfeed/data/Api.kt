@@ -130,6 +130,8 @@ class Api(scope: CoroutineScope, private val site: Site = Site.DANBOORU, private
         val favs = list("/favorites", "search[user_id]" to user, "limit" to most, "only" to "id,post_id", quiet = quiet)
         return postsById(favs.map { it.getInt("post_id") }, quiet).map { it.doc }
     }
+    override suspend fun favoriteTotal(user: Int): Int? = if (previewUser != null) one("/counts/posts", "tags" to "fav:" + one("/users/$user", "only" to "name").getString("name")).optJSONObject("counts")?.optInt("posts")
+        else one("/profile", "only" to "id,favorite_count").let { if (it.optInt("id") != user || it.isNull("favorite_count")) null else it.optInt("favorite_count") }
     override suspend fun tagCounts(names: List<String>, rough: Boolean, quiet: Boolean): Map<String, Int> = coroutineScope {
         names.filter { ',' !in it }.chunked(100).map { async { list("/tags", "search[name_comma]" to it.joinToString(","), "limit" to 100, "only" to "name,post_count", quiet = quiet) } }.awaitAll()
     }.flatten().associate { it.getString("name") to it.getInt("post_count") }
