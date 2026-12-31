@@ -21,6 +21,10 @@ class Post(
     val doc by lazy { Doc(id, artists, characters, series, general, favs) }
 }
 
+private val PIXIV_FILE = Regex("^https?://i(?:mg)?\\d*\\.(?:pximg|pixiv)\\.net/(?!novel|user-profile)(?:.+/)?img(?:\\d+|-original|-master|-zip-ugoira)?/(?:.+/)?(\\d+)(?:_(?:big_)?(?:p|ugoira)\\d\\w*|_[ms])?\\.\\w+(?:\\?.*)?$")
+/** Where a source link should lead. Pixiv refuses to show its picture files to visitors, but their names tell which page they are from. */
+fun sourcePage(source: String) = PIXIV_FILE.find(source)?.let { "https://www.pixiv.net/artworks/" + it.groupValues[1] } ?: source
+
 /** Compact form of a post, used for the taste profile. */
 class Doc(val id: Int, val a: List<String>, val ch: List<String>, val co: List<String>, val g: List<String>, val f: Int) {
     inline fun eachTag(use: (String, Kind) -> Unit) {

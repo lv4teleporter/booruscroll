@@ -84,6 +84,8 @@ class PostList(private val app: Danfeed, private val load: suspend (first: Boole
         if (fresh.isEmpty()) ended = true
         entries += fresh.mapIndexed { i, item -> Entry(item, if (first) i else 99) }
     }
+    /** Straight there, without gliding past everything in between. */
+    fun toTop() { app.scope.launch { state.scrollToItem(0) } }
     /** Pull to refresh: the old posts stay until the new ones are here. */
     fun refresh(before: suspend () -> Unit = {}) {
         if (refreshing) return

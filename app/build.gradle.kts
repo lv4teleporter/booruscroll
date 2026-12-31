@@ -22,8 +22,8 @@ android {
         applicationId = "app.danfeed"
         minSdk = 29
         targetSdk = 35
-        versionCode = providers.gradleProperty("testCode").orNull?.toInt() ?: 30
-        versionName = "1.2.0"
+        versionCode = providers.gradleProperty("testCode").orNull?.toInt() ?: 31
+        versionName = "1.2.1"
         manifestPlaceholders["label"] = appName
         buildConfigField("String", "NAME", "\"$appName\"")
     }

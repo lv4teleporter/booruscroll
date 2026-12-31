@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import app.danfeed.core.Post
 import app.danfeed.core.artistName
 import app.danfeed.core.pretty
+import app.danfeed.core.sourcePage
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
@@ -192,7 +193,7 @@ fun pictureRequest(context: Context, post: Post): ImageRequest {
         Act(Icons.Hide, "Not for me", tint, size) { onHide(); app.markSeen(post); app.dislike(post, true); entry.hidden = true }
         Act(Icons.Open, "Open on ${app.site.title}", tint, size) { nav.openUrl(app.site.postUrl(post.id)) }
         LikeButton(post, tint, size)
-        if (post.source.startsWith("http")) Act(Icons.Link, "Original source", tint, size) { nav.openUrl(post.source) } else Spacer(Modifier.size(size + 18.dp))
+        if (post.source.startsWith("http")) Act(Icons.Link, "Original source", tint, size) { nav.openUrl(sourcePage(post.source)) } else Spacer(Modifier.size(size + 18.dp))
     }
 }
 @Composable private fun Act(icon: ImageVector, label: String, tint: Color, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) = IconButton(icon, label, tint = tint, size = size + 20.dp, iconSize = size, onClick = onClick)

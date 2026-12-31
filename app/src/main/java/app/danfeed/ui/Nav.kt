@@ -32,7 +32,7 @@ class Nav(val app: Danfeed, private val activity: () -> Activity?) {
     var pickingFollows by mutableStateOf(false) // the suggestions stay up while choosing
     var followedShown: List<String>? = null
     fun refreshHome(list: PostList) = list.refresh { if (list === forYou) app.freshen() }
-    fun scrollHomeUp(collapse: Collapse) { collapse.offset = 0f; app.scope.launch { (if (homeTab == 0) forYou else following).state.animateScrollToItem(0) } }
+    fun scrollHomeUp(collapse: Collapse) { collapse.offset = 0f; (if (homeTab == 0) forYou else following).toTop() }
 
     // ---- pages that slide in over the rest, stacked: one post, or everything with some tag
     sealed class Page { val slide = Animatable(1f) } // 0 = in place, 1 = off to the right

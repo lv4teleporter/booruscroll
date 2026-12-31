@@ -182,7 +182,8 @@ class Collapse {
     val look = LocalLook.current; val app = LocalApp.current
     val scope = rememberCoroutineScope()
     val at by animateFloatAsState(nav.section.ordinal.toFloat(), spring(.78f, 420f), label = "dock")
-    fun again(list: PostList, refresh: () -> Unit) { if (list.state.firstVisibleItemIndex > 0 || list.state.firstVisibleItemScrollOffset > 40) scope.launch { collapse.offset = 0f; list.state.animateScrollToItem(0) } else refresh() }
+    // Pressed again, a button only goes back to the top, at once. Refreshing is for pulling down.
+    fun again(list: PostList) { collapse.offset = 0f; list.toTop() }
     Row(modifier.padding(bottom = navBar + 14.dp).graphicsLayer { val s = 1 - .13f * collapse.hidden; scaleX = s; scaleY = s; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(.5f, 1f) }
         .shadow(14.dp, CircleShape).clip(CircleShape).background(look.dock).border(1.dp, look.lit, CircleShape).padding(5.dp)
         .drawBehind { val w = 68.dp.toPx(); drawRoundRect(look.lit, Offset(at * w, 0f), Size(w, size.height), CornerRadius(size.height / 2)) }) {
@@ -193,16 +194,16 @@ class Collapse {
         val s = nav.section
         button(s == Section.HOME, if (s == Section.HOME) Icons.HomeFilled else Icons.Home, "Home") {
             if (s != Section.HOME) nav.section = Section.HOME
-            else { val list = if (nav.homeTab == 0) nav.forYou else nav.following; again(list) { nav.refreshHome(list) } }
+            else again(if (nav.homeTab == 0) nav.forYou else nav.following)
         }
         button(s == Section.SEARCH, if (s == Section.SEARCH) Icons.SearchBold else Icons.Search, "Search") {
             // Again: back to the top first, then to the search box.
             if (s != Section.SEARCH) nav.section = Section.SEARCH
-            else if (nav.terms.isEmpty() && nav.searchText.isEmpty() && nav.popular.state.firstVisibleItemIndex > 0) scope.launch { nav.popular.state.animateScrollToItem(0) }
+            else if (nav.terms.isEmpty() && nav.searchText.isEmpty() && nav.popular.state.firstVisibleItemIndex > 0) nav.popular.toTop()
             else nav.focusSearch++
         }
         button(s == Section.FAVORITES, if (s == Section.FAVORITES) Icons.HeartFilled else Icons.Heart, "Favorites") {
-            if (s != Section.FAVORITES) nav.section = Section.FAVORITES else nav.favorites[nav.favoritesOrder].let { again(it) { it.refresh() } }
+            if (s != Section.FAVORITES) nav.section = Section.FAVORITES else again(nav.favorites[nav.favoritesOrder])
         }
     }
 }
@@ -334,7 +335,7 @@ class Collapse {
         }
         Header(collapse) {
             Row(Modifier.height(50.dp).padding(start = 8.dp, top = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { SiteButton(nav); Text("Favorites", fontSize = 25.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold) }
-            Tabs(listOf("Recent", "Top"), pager) { nav.favorites[pager.currentPage].let { app.scope.launch { it.state.animateScrollToItem(0) } } }
+            Tabs(listOf("Recent", "Top"), pager) { collapse.offset = 0f; nav.favorites[pager.currentPage].toTop() }
         }
     }
 }
@@ -612,7 +613,7 @@ private suspend fun exactTag(app: Danfeed, name: String): Suggestion? {
                         }
                     }
                 }
-                Tabs(page.tabs, pager) { scope.launch { page.lists[pager.currentPage].state.animateScrollToItem(0) } }
+                Tabs(page.tabs, pager) { page.lists[pager.currentPage].toTop() }
                 HorizontalDivider(color = look.line)
             }
     // Once the banner has scrolled away, a bar with the name covers what is left of it, above the tabs.

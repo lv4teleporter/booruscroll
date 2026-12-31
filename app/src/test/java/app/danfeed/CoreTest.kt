@@ -77,6 +77,20 @@ class CoreTest {
         assertFalse(isAllowed(post("hat", rating = "e"), setOf("g"), emptySet(), emptyList()))
         assertFalse(isAllowed(post("hat", artist = "bob"), all, setOf("bob"), emptyList()))
     }
+    @Test fun pixivPicturesLeadToTheirPage() {
+        fun leads(id: Int, source: String) = assertEquals("https://www.pixiv.net/artworks/$id", sourcePage(source))
+        leads(118631512, "https://i.pximg.net/img-original/img/2024/05/11/17/25/32/118631512_p0.jpg")
+        leads(132665200, "https://i.pximg.net/img-original/img/2025/07/13/22/55/25/132665200_p13.png")
+        leads(151397052, "https://i.pximg.net/img-master/img/2026/10/29/00/46/33/151397052_p0_master1200.webp")
+        leads(151397052, "https://i.pximg.net/c/600x600/img-master/img/2026/10/29/00/46/33/151397052_p0_master1200.jpg")
+        leads(153953564, "https://i.pximg.net/img-zip-ugoira/img/2026/12/31/10/07/16/153953564_ugoira1920x1080.zip?original")
+        leads(12345678, "http://img42.pixiv.net/img/some_name/12345678_big_p1.jpg")
+        leads(1234567, "http://i2.pixiv.net/img07/img/some_name/1234567.png")
+        for (same in listOf("https://www.pixiv.net/artworks/118631512", "https://x.com/a/status/123", "", "a book",
+            "https://pixiv.pximg.net/fanbox/public/images/creator/874633/profile/UZf2.jpeg",
+            "https://i.pximg.net/user-profile/img/2020/01/01/00/00/00/12345_p1.jpg",
+            "https://i.pximg.net/novel-cover-original/img/2020/01/01/00/00/00/12345_p1.jpg")) assertEquals(same, sourcePage(same))
+    }
     @Test fun autocomplete() {
         val list = parseTags(sequenceOf("hatsune_miku\t4\t100\tmiku_hatsune", "x_loli\t0\t99\t", "scenery\t0\t50\tscenic", "hat\t0\t40\t", "miku_(other)\t4\t9\t"))
         fun names(q: String) = suggestTags(list, q, 5).map { it.tag.name }
