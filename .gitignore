@@ -1,0 +1,11 @@
+.gradle/
+.kotlin/
+build/
+.idea/
+.vscode/
+local.properties
+# Where updates come from and the key they are signed with. Never upload these.
+publish.properties
+*.keystore
+*.jks
+*.apk
